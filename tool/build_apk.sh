@@ -5,6 +5,10 @@
 # Usage : tool/build_apk.sh [cible]   (défaut : android-arm, comme le Redmi 9C ;
 #         android-arm,android-arm64 pour sortir aussi un APK 64 bits)
 #
+# --split-debug-info : les informations de débogage du code Dart sortent de
+# l'APK (elles vont dans build/symbols/<version>, à garder pour lire une trace
+# d'erreur de cette version). L'app tourne exactement pareil, en plus léger.
+#
 # --split-per-abi : un APK par architecture. Sans lui, les bibliothèques natives
 # des plugins (ML Kit, TensorFlow Lite, SQLite) sont embarquées pour toutes les
 # architectures, alors qu'un téléphone n'en utilise qu'une : l'APK pèse le double.
@@ -18,7 +22,8 @@ OUTDIR="build/app/outputs/flutter-apk"
 
 echo "Zonik ${VERSION} (build ${BUILD:-?}) — cible ${TARGET}"
 rm -f "${OUTDIR}"/app-*-release.apk
-flutter build apk --release --split-per-abi --target-platform "${TARGET}"
+flutter build apk --release --split-per-abi --target-platform "${TARGET}" \
+  --split-debug-info="build/symbols/${VERSION}"
 
 made=0
 for abi in armeabi-v7a arm64-v8a x86_64; do

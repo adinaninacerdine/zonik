@@ -55,6 +55,17 @@ android {
         }
     }
 
+    // Bibliothèques natives compressées dans l'APK. Par défaut Android les range
+    // telles quelles (30 Mo sur 42) pour les lire sans les extraire ; ici le
+    // téléchargement compte plus que la place : l'APK est distribué par le site
+    // et par WhatsApp, sur des forfaits limités. En échange, Android les
+    // extrait à l'installation (un peu plus de place prise sur le téléphone).
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
     signingConfigs {
         if (keystorePropertiesFile.exists()) {
             create("release") {

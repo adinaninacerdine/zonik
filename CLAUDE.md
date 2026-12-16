@@ -175,4 +175,12 @@ DÉFINITIFS et non versionnés : sauvegarde externe obligatoire.
   et l'en-tête X-App-Version (« 1.8.1+11 ») ajouté par ApiClient.send à chaque
   requête. Le serveur la range sur la fiche de l'agent (employees.app_version),
   visible dans l'écran Employés du tableau de bord.
+- 1.8.2 : APK allégé, rien d'autre ne change. Mesures sur la 1.8.1 : 84 Mo sans
+  --split-per-abi (bibliothèques natives de 3 architectures), 42 Mo avec. Reste
+  à ce stade : libapp 8,7 Mo, libflutter 8,1, ML Kit visage 5,1 + modèles 2,7,
+  mobilefacenet 5,0, classes.dex 3,5, ML Kit QR 3,1, TFLite 2,1 + GPU 1,2,
+  SQLite 1,5. Deux réglages : jniLibs.useLegacyPackaging = true (bibliothèques
+  compressées dans l'APK, extraites à l'installation) dans build.gradle.kts, et
+  --split-debug-info dans tool/build_apk.sh. Pistes non faites : retirer le
+  délégué GPU de TFLite, remplacer le lecteur de QR ML Kit par plus léger.
 
