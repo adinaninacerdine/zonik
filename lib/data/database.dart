@@ -430,4 +430,106 @@ class AppDatabase extends _$AppDatabase {
 
   Future<void> setMeta(String key, String value) => into(appMeta)
       .insertOnConflictUpdate(AppMetaCompanion.insert(key: key, value: value));
+
+  // ---------------------------------------------------------------------------
+  // Rondes : scans de points de contrôle (file d'envoi + historique récent).
+  //
+  // Table créée à la demande, en SQL direct : ni génération de code, ni
+  // changement de version du schéma. `actor` identifie qui a scanné sur ce
+  // téléphone (« entreprise/matricule » pour un agent, « sup:e-mail » pour un
+  // superviseur) : un scan ne part qu'avec le token de son auteur.
+  // ---------------------------------------------------------------------------
+  bool _roundTablesReady = false;
+
+  Future<void> _ensureRoundTables() async {
+    if (_roundTablesReady) return;
+    await customStatement('''
+      CREATE TABLE IF NOT EXISTS round_scan_queue (
+        client_uuid TEXT PRIMARY KEY,
+        actor TEXT NOT NULL,
+        code TEXT NOT NULL,
+        checkpoint_id TEXT,
+        checkpoint_name TEXT,
+        site_id TEXT,
+        site_name TEXT,
+        scanned_at INTEGER NOT NULL,
+        lat REAL,
+        lng REAL,
+        accuracy REAL,
+        fix_at INTEGER,
+        is_mocked INTEGER,
+        elapsed_ms INTEGER,
+        boot_count INTEGER,
+        clock_offset_ms INTEGER,
+        status TEXT NOT NULL DEFAULT 'pending',
+        reason TEXT,
+        flagged INTEGER NOT NULL DEFAULT 0,
+        attempts INTEGER NOT NULL DEFAULT 0
+      )''');
+    _roundTablesReady = true;
+  }
+
+  /// Ajoute un scan (colonnes = clés de [row]). Sans effet si déjà présent.
+  Future<void> insertRoundScan(Map<String, Object?> row) async {
+    await _ensureRoundTables();
+    final cols = row.keys.toList();
+    await customStatement(
+      'INSERT OR IGNORE INTO round_scan_queue (${cols.join(', ')}) '
+      'VALUES (${List.filled(cols.length, '?').join(', ')})',
+      [for (final c in cols) row[c]],
+    );
+  }
+
+  /// Scans de [actor], du plus récent au plus ancien.
+  Future<List<Map<String, Object?>>> roundScans(
+    String actor, {
+    String? status,
+    int? sinceMs,
+    int limit = 200,
+  }) async {
+    await _ensureRoundTables();
+    final where = <String>['actor = ?'];
+    final vars = <Variable>[Variable.withString(actor)];
+    if (status != null) {
+      where.add('status = ?');
+      vars.add(Variable.withString(status));
+    }
+    if (sinceMs != null) {
+      where.add('scanned_at >= ?');
+      vars.add(Variable.withInt(sinceMs));
+    }
+    vars.add(Variable.withInt(limit));
+    final rows = await customSelect(
+      'SELECT * FROM round_scan_queue WHERE ${where.join(' AND ')} '
+      'ORDER BY scanned_at DESC LIMIT ?',
+      variables: vars,
+    ).get();
+    return [for (final r in rows) Map<String, Object?>.from(r.data)];
+  }
+
+  /// Résultat d'un envoi : `sent`, `rejected`, ou `pending` (nouvel essai).
+  Future<void> updateRoundScan(
+    String clientUuid, {
+    required String status,
+    String? reason,
+    bool flagged = false,
+    String? checkpointName,
+  }) async {
+    await _ensureRoundTables();
+    await customStatement(
+      'UPDATE round_scan_queue SET status = ?, reason = ?, flagged = ?, '
+      'attempts = attempts + 1, '
+      'checkpoint_name = COALESCE(?, checkpoint_name) WHERE client_uuid = ?',
+      [status, reason, flagged ? 1 : 0, checkpointName, clientUuid],
+    );
+  }
+
+  /// Ménage : les scans déjà traités et anciens ne servent plus.
+  Future<void> pruneRoundScans(int beforeMs) async {
+    await _ensureRoundTables();
+    await customStatement(
+      "DELETE FROM round_scan_queue WHERE status <> 'pending' AND scanned_at < ?",
+      [beforeMs],
+    );
+  }
 }

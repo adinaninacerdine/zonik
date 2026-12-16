@@ -8,10 +8,13 @@ import 'geofence.dart';
 
 /// Ce que l'écran affiche après un pointage.
 class PunchReceipt {
-  const PunchReceipt({required this.clientUuid, required this.zone});
+  const PunchReceipt({required this.clientUuid, required this.zone, required this.at});
 
   final String clientUuid;
   final ZoneCheck zone;
+
+  /// Heure enregistrée (horloge du téléphone).
+  final DateTime at;
 }
 
 /// Création des pointages. Écrit TOUJOURS en local, sans jamais attendre le
@@ -26,6 +29,25 @@ class PunchRepository {
   final AppDatabase db;
   final _uuid = const Uuid();
 
+  /// Contrôle de zone local, sur le site de la vacation en cours s'il y en a
+  /// une, sinon sur le site le plus proche. Indicatif : le serveur tranche.
+  /// Sert aussi à l'écran de scan, avant l'enregistrement.
+  Future<ZoneCheck> previewZone({
+    required Owner owner,
+    required Position position,
+    DateTime? at,
+  }) async {
+    final sites = await db.sitesFor(owner.tenantSlug);
+    final shift = await db.currentShift(owner, at ?? DateTime.now());
+    return checkZone(
+      sites: sites,
+      lat: position.latitude,
+      lng: position.longitude,
+      accuracy: position.accuracy,
+      expectedSiteId: shift?.siteId,
+    );
+  }
+
   Future<PunchReceipt> punch({
     required Owner owner,
     required String type, // 'in' | 'out'
@@ -37,17 +59,7 @@ class PunchRepository {
     final clock = await DeviceClock.sample();
     final offset = int.tryParse(await db.getMeta(kServerOffsetMs) ?? '');
 
-    // Contrôle de zone local, sur le site de la vacation en cours s'il y en a
-    // une, sinon sur le site le plus proche. Indicatif : le serveur tranche.
-    final sites = await db.sitesFor(owner.tenantSlug);
-    final shift = await db.currentShift(owner, clock.wallClock);
-    final zone = checkZone(
-      sites: sites,
-      lat: position.latitude,
-      lng: position.longitude,
-      accuracy: position.accuracy,
-      expectedSiteId: shift?.siteId,
-    );
+    final zone = await previewZone(owner: owner, position: position, at: clock.wallClock);
 
     final clientUuid = _uuid.v4();
     await db.insertPunch(PunchesCompanion.insert(
@@ -73,6 +85,6 @@ class PunchRepository {
       photo: Value(photoJpeg),
     ));
 
-    return PunchReceipt(clientUuid: clientUuid, zone: zone);
+    return PunchReceipt(clientUuid: clientUuid, zone: zone, at: clock.wallClock);
   }
 }

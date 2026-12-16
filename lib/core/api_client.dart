@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:http/http.dart' as http;
 
+import 'app_version.dart';
 import 'config.dart';
 
 class ApiException implements Exception {
@@ -112,6 +113,10 @@ class ApiClient {
       'Content-Type': 'application/json',
       'Accept': 'application/json',
     };
+    // Le serveur note la version de l'app : le tableau de bord montre ainsi
+    // quels téléphones sont restés sur une ancienne version.
+    final appVersion = AppVersion.header;
+    if (appVersion != null) headers['X-App-Version'] = appVersion;
     if (authenticated) {
       // [bearer] : token imposé par l'appelant (la sync envoie les pointages
       // d'un agent avec le token de CET agent, pas celui du moment).
@@ -125,10 +130,17 @@ class ApiClient {
     final uri = Uri.parse('${AppConfig.apiBaseUrl}$path');
     final http.Response response;
     try {
-      response = await (method == 'GET'
-              ? _client.get(uri, headers: headers)
-              : _client.post(uri, headers: headers, body: jsonEncode(body)))
-          .timeout(timeout);
+      // Chaque verbe part tel quel : un PATCH envoyé en POST tombe sur une
+      // route qui n'existe pas (404).
+      final Future<http.Response> request = switch (method) {
+        'GET' => _client.get(uri, headers: headers),
+        'POST' => _client.post(uri, headers: headers, body: jsonEncode(body)),
+        'PATCH' => _client.patch(uri, headers: headers, body: jsonEncode(body)),
+        'PUT' => _client.put(uri, headers: headers, body: jsonEncode(body)),
+        'DELETE' => _client.delete(uri, headers: headers),
+        _ => throw ArgumentError.value(method, 'method', 'Méthode HTTP non gérée'),
+      };
+      response = await request.timeout(timeout);
     } on SocketException {
       throw ApiException(null, 'Pas de connexion au serveur.');
     } on TimeoutException {

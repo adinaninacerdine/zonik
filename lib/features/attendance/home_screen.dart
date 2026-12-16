@@ -1,8 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:intl/intl.dart';
 
+import '../../core/app_version.dart';
+import '../../core/brand.dart';
 import '../../core/config.dart';
 import '../../data/database.dart';
 import '../../providers.dart';
@@ -10,6 +14,13 @@ import '../auth/auth_controller.dart';
 import '../face/enroll_screen.dart';
 import '../liveness/liveness_screen.dart';
 import '../planning/planning_repository.dart';
+import '../rounds/round_providers.dart';
+import '../rounds/round_screen.dart';
+import 'connection_status.dart';
+import 'duty_status.dart';
+import 'geofence.dart';
+import 'punch_done_screen.dart';
+import 'punch_flow.dart';
 import 'sync_service.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
@@ -23,20 +34,28 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     with WidgetsBindingObserver {
   bool _busy = false;
 
+  /// Rafraîchit la durée « En poste depuis… » sans action de l'agent.
+  Timer? _clock;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _clock = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (mounted) setState(() {});
+    });
     // Démarre l'écoute réseau + la minuterie, fait le ménage et lance une
     // première sync (pointages + planning/sites).
     Future.microtask(() {
       ref.read(syncServiceProvider).start();
       _ensureEnrolled();
+      _refreshRounds();
     });
   }
 
   @override
   void dispose() {
+    _clock?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -46,7 +65,34 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       ref.read(syncServiceProvider).kick();
+      _refreshRounds();
     }
+  }
+
+  /// Rondes : télécharge les points de contrôle de l'entreprise et envoie
+  /// les scans en attente. Silencieux : hors ligne, ou si l'entreprise n'a
+  /// pas de rondes, l'accueil reste tel quel.
+  Future<void> _refreshRounds() async {
+    final session = await ref.read(authRepositoryProvider).currentSyncSession();
+    if (session == null) return;
+    final rounds = ref.read(roundRepositoryProvider);
+    try {
+      await rounds.refreshContext(
+        scope: session.owner.tenantSlug,
+        token: session.token,
+      );
+      await rounds.sync(actor: agentActor(session.owner), token: session.token);
+    } catch (e) {
+      debugPrint('rondes: actualisation impossible ($e)');
+    }
+    if (mounted) ref.invalidate(agentRoundsContextProvider);
+  }
+
+  Future<void> _openRounds() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(builder: (_) => const RoundScreen()),
+    );
+    if (mounted) ref.invalidate(agentRoundsContextProvider);
   }
 
   /// Premier lancement sur cet appareil : sans empreinte faciale locale,
@@ -99,63 +145,166 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     }
   }
 
+  /// État de poste, d'après le dernier pointage non refusé par le serveur.
+  DutyStatus _duty(List<Punch> recent, DateTime now) {
+    final valid = recent.where((p) => !p.rejected);
+    final last = valid.isEmpty ? null : valid.first;
+    return resolveDuty(
+      lastType: last?.type,
+      lastAt: last?.punchedAt,
+      siteName: last?.siteName,
+      now: now,
+    );
+  }
+
+  /// Demande confirmation quand le pointage contredit l'état affiché
+  /// (arrivée alors qu'on est déjà en poste, départ sans arrivée), puis pointe.
+  Future<void> _askThenPunch(String type, DutyStatus duty) async {
+    final String? question;
+    if (type == 'in' && duty.onDuty) {
+      question = 'Vous êtes déjà en poste depuis '
+          '${formatDutyTime(duty.since!, DateTime.now())}. '
+          'Pointer une nouvelle arrivée ?';
+    } else if (type == 'out' && duty.state == DutyState.offDuty) {
+      question = 'Vous n\'êtes pas en poste : aucune arrivée n\'est en cours. '
+          'Pointer un départ quand même ?';
+    } else {
+      question = null;
+    }
+    if (question != null) {
+      // Copie non nulle : dans la fonction du dialogue, le compilateur ne
+      // retient pas que « question » a été vérifiée juste au-dessus.
+      final String message = question;
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(type == 'in' ? 'Déjà en poste' : 'Pas d\'arrivée en cours'),
+          content: Text(message),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Annuler'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: Text(type == 'in' ? 'Pointer l\'arrivée' : 'Pointer le départ'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
+    }
+    await _punch(type);
+  }
+
+  /// Pointage : scan du visage, position cherchée EN MÊME TEMPS (quand le
+  /// visage est validé elle est en général déjà là), enregistrement local,
+  /// puis écran de résultat plein écran.
   Future<void> _punch(String type) async {
     if (_busy) return;
     final owner = ref.read(ownerProvider);
     if (owner == null) return;
     setState(() => _busy = true);
+    final navigator = Navigator.of(context);
     final messenger = ScaffoldMessenger.of(context);
+    final punches = ref.read(punchRepositoryProvider);
+
+    final position = ValueNotifier<PositionStatus>(const PositionSearching());
+    final positionFuture = _getPosition();
+    unawaited(positionFuture.then<void>(
+      (p) async {
+        ZoneCheck zone;
+        try {
+          zone = await punches.previewZone(owner: owner, position: p);
+        } catch (_) {
+          zone = ZoneCheck.unknown;
+        }
+        position.value = PositionFound(zone);
+      },
+      onError: (Object e) {
+        position.value = PositionFailed(_errorText(e));
+      },
+    ));
+
+    // Heure : « vérifiée » si le téléphone est à l'heure du serveur.
+    final offset = ref.read(syncStateProvider).value?.clockOffset;
+    final String? timeNote;
+    if (offset == null) {
+      timeNote = null;
+    } else if (offset.abs() <= AppConfig.clockSkewWarning) {
+      timeNote = 'vérifiée';
+    } else {
+      timeNote = 'décalée de ${offset.abs().inMinutes} min';
+    }
+
     try {
-      // 1. Liveness : visage + clignement + vérification d'identité.
-      final result = await Navigator.of(context).push<LivenessResult>(
-        MaterialPageRoute(builder: (_) => const LivenessScreen()),
-      );
-      if (result == null || !result.alive) return;
+      await navigator.push<void>(MaterialPageRoute<void>(
+        builder: (_) => LivenessScreen(
+          punch: PunchPreview(
+            title: type == 'in' ? 'Arrivée' : 'Départ',
+            position: position,
+            time: DateFormat('HH:mm').format(DateTime.now()),
+            timeNote: timeNote,
+            onVerified: (result) => _record(
+              type: type,
+              owner: owner,
+              result: result,
+              positionFuture: positionFuture,
+              navigator: navigator,
+              messenger: messenger,
+            ),
+          ),
+        ),
+      ));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
 
-      // 2. Position GPS.
-      final position = await _getPosition();
-
-      // 3. Écriture locale immédiate (jamais bloquée par le réseau), puis
-      //    envoi en arrière-plan : l'historique montre l'état en direct.
+  /// Visage validé : enregistre le pointage sur le téléphone (jamais bloqué
+  /// par le réseau), lance l'envoi, et remplace l'écran de scan par le
+  /// résultat. Sans position, rien n'est enregistré : on revient à l'accueil
+  /// avec la raison.
+  Future<void> _record({
+    required String type,
+    required Owner owner,
+    required LivenessResult result,
+    required Future<Position> positionFuture,
+    required NavigatorState navigator,
+    required ScaffoldMessengerState messenger,
+  }) async {
+    try {
+      final p = await positionFuture;
       final receipt = await ref.read(punchRepositoryProvider).punch(
             owner: owner,
             type: type,
-            position: position,
+            position: p,
             faceScore: result.faceScore,
             faceMatch: result.faceMatch,
             photoJpeg: result.photoJpeg,
           );
       ref.read(syncServiceProvider).kick();
-
-      final label = type == 'in' ? 'Arrivée' : 'Départ';
-      final lines = <String>['$label enregistrée ✓'];
-      final zone = receipt.zone;
-      if (zone.inZone == false) {
-        lines.add('⚠ Hors zone : ${_distance(zone.distanceM)} de '
-            '${zone.site!.name} (rayon ${zone.site!.radiusM.round()} m). '
-            'Ce pointage sera vérifié.');
-      } else if (zone.inZone == true) {
-        lines.add('Dans la zone : ${zone.site!.name}.');
-      }
-      // Non-correspondance : le pointage passe (phase de calibration) mais
-      // l'agent est prévenu que le pointage sera contrôlé.
-      if (result.faceMatch == false) {
-        lines.add('⚠ Visage non reconnu : ce pointage sera vérifié par un '
-            'superviseur.');
-      }
-      final warning = zone.inZone == false || result.faceMatch == false;
-      messenger.showSnackBar(SnackBar(
-        content: Text(lines.join('\n')),
-        backgroundColor: warning ? Colors.deepOrange : Colors.green,
-        duration: Duration(seconds: warning ? 6 : 3),
-      ));
+      unawaited(navigator.pushReplacement<void, void>(PageRouteBuilder<void>(
+        transitionDuration: const Duration(milliseconds: 250),
+        pageBuilder: (context, animation, secondaryAnimation) => PunchDoneScreen(
+          outcome: PunchOutcome(
+            clientUuid: receipt.clientUuid,
+            type: type,
+            at: receipt.at,
+            zone: receipt.zone,
+            faceMatch: result.faceMatch,
+          ),
+        ),
+        transitionsBuilder: (context, animation, secondaryAnimation, child) =>
+            FadeTransition(opacity: animation, child: child),
+      )));
     } catch (e) {
+      navigator.pop();
       messenger.showSnackBar(SnackBar(
-        content: Text('Échec du pointage : $e'),
+        content: Text('Pointage non enregistré : ${_errorText(e)}'),
         backgroundColor: Colors.red,
+        duration: const Duration(seconds: 6),
       ));
-    } finally {
-      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -242,11 +391,35 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     final today = ref.watch(todayShiftsProvider).value;
     final fetchedAt = ref.watch(planningFetchedAtProvider).value;
     final sync = ref.watch(syncStateProvider).value ?? const SyncState();
+    final roundsContext = ref.watch(agentRoundsContextProvider).value;
+    final hasRounds = roundsContext != null && !roundsContext.isEmpty;
+    final connection = ref.watch(connectionProvider);
+    final now = DateTime.now();
+    final duty = _duty(recent, now);
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Zonik'),
+        title: const Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Text(
+              'Zonik',
+              style: TextStyle(
+                fontFamily: Brand.fontFamily,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.5,
+              ),
+            ),
+            SizedBox(width: 8),
+            Padding(
+              padding: EdgeInsets.only(bottom: 3),
+              child: AppVersionLabel(),
+            ),
+          ],
+        ),
         actions: [
+          ConnectionPill(level: connection),
           IconButton(
             tooltip: 'Se déconnecter',
             icon: const Icon(Icons.logout),
@@ -260,7 +433,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
             child: Row(
               children: [
-                const CircleAvatar(child: Icon(Icons.person)),
+                const CircleAvatar(
+                  backgroundColor: Brand.lime,
+                  foregroundColor: Brand.ink,
+                  child: Icon(Icons.person),
+                ),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
@@ -285,8 +462,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
               ],
             ),
           ),
+          DutyCard(status: duty, now: now),
           _SyncPanel(
             state: sync,
+            connection: connection,
             pending: pending,
             othersPending: othersPending,
             onSyncNow: () => ref.read(syncServiceProvider).kick(force: true),
@@ -298,8 +477,22 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             _TodayCard(
               shifts: today,
               fetchedAt: fetchedAt,
-              online: sync.lastError == null && !sync.needsReauth,
+              online: connection == ConnectionLevel.online ||
+                  connection == ConnectionLevel.sending,
               onRefresh: _refreshPlanning,
+            ),
+          // Rondes : visible dès que l'entreprise a des points de contrôle.
+          if (hasRounds)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              child: SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: _openRounds,
+                  icon: const Icon(Icons.qr_code_scanner),
+                  label: const Text('Ronde : scanner un point de contrôle'),
+                ),
+              ),
             ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -309,9 +502,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   child: _PunchButton(
                     label: 'ARRIVÉE',
                     icon: Icons.login,
-                    color: Colors.green,
+                    color: const Color(0xFF2FA64E),
+                    primary: !duty.onDuty,
                     busy: _busy,
-                    onPressed: () => _punch('in'),
+                    onPressed: () => _askThenPunch('in', duty),
                   ),
                 ),
                 const SizedBox(width: 16),
@@ -319,9 +513,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   child: _PunchButton(
                     label: 'DÉPART',
                     icon: Icons.logout,
-                    color: Colors.redAccent,
+                    color: const Color(0xFFE5484D),
+                    primary: duty.onDuty,
                     busy: _busy,
-                    onPressed: () => _punch('out'),
+                    onPressed: () => _askThenPunch('out', duty),
                   ),
                 ),
               ],
@@ -361,17 +556,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   }
 }
 
-String _distance(double? meters) {
-  if (meters == null) return '?';
-  if (meters >= 1000) return '${(meters / 1000).toStringAsFixed(1)} km';
-  return '${meters.round()} m';
-}
+/// Message d'erreur lisible (sans le préfixe « Exception: »).
+String _errorText(Object e) => e.toString().replaceFirst(RegExp(r'^Exception: '), '');
 
 /// Bandeau d'état de la synchronisation : session à renouveler, pointages
 /// en attente, heure du téléphone décalée, ou tout est à jour.
 class _SyncPanel extends StatelessWidget {
   const _SyncPanel({
     required this.state,
+    required this.connection,
     required this.pending,
     required this.othersPending,
     required this.onSyncNow,
@@ -379,6 +572,7 @@ class _SyncPanel extends StatelessWidget {
   });
 
   final SyncState state;
+  final ConnectionLevel connection;
   final int pending;
   final int othersPending;
   final VoidCallback onSyncNow;
@@ -404,9 +598,11 @@ class _SyncPanel extends StatelessWidget {
         ),
       ));
     } else if (pending > 0) {
-      final detail = state.lastError != null
-          ? 'Hors ligne ou serveur injoignable — nouvel essai automatique.'
-          : 'Envoi automatique dès que le réseau le permet.';
+      final detail = switch (connection) {
+        ConnectionLevel.offline => 'Pas de réseau : envoi automatique dès son retour.',
+        ConnectionLevel.serverDown => 'Serveur injoignable : nouvel essai automatique.',
+        _ => 'Envoi automatique en cours.',
+      };
       banners.add(_Banner(
         color: Colors.orange,
         icon: Icons.cloud_upload,
@@ -421,6 +617,13 @@ class _SyncPanel extends StatelessWidget {
                 ),
               )
             : TextButton(onPressed: onSyncNow, child: const Text('Envoyer')),
+      ));
+    } else if (connection == ConnectionLevel.offline) {
+      banners.add(_Banner(
+        color: Colors.orange.shade800,
+        icon: Icons.cloud_off,
+        text: 'Pas de réseau : vous pouvez pointer quand même. Vos pointages '
+            'partiront dès que le réseau revient.',
       ));
     } else if (state.lastSuccessAt != null) {
       banners.add(Padding(
@@ -571,7 +774,7 @@ class _TodayCard extends StatelessWidget {
                             Icon(
                               s.isNow ? Icons.play_circle : Icons.schedule,
                               size: 18,
-                              color: s.isNow ? Colors.green : Colors.teal,
+                              color: s.isNow ? Colors.green : Brand.slate,
                             ),
                             const SizedBox(width: 6),
                             Expanded(
@@ -632,6 +835,7 @@ class _PunchButton extends StatelessWidget {
     required this.label,
     required this.icon,
     required this.color,
+    required this.primary,
     required this.busy,
     required this.onPressed,
   });
@@ -639,25 +843,52 @@ class _PunchButton extends StatelessWidget {
   final String label;
   final IconData icon;
   final Color color;
+
+  /// Action attendue (plein) ou action secondaire (contour) : l'agent hors
+  /// poste voit ARRIVÉE en plein, l'agent en poste voit DÉPART en plein.
+  final bool primary;
   final bool busy;
   final VoidCallback onPressed;
 
   @override
   Widget build(BuildContext context) {
+    const padding = EdgeInsets.symmetric(vertical: 24);
+    const textStyle = TextStyle(fontSize: 17, fontWeight: FontWeight.w700, letterSpacing: 0.6);
+    final leading = busy
+        ? SizedBox(
+            width: 20,
+            height: 20,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              color: primary ? Colors.white : color,
+            ),
+          )
+        : Icon(icon);
+    if (!primary) {
+      return OutlinedButton.icon(
+        onPressed: busy ? null : onPressed,
+        icon: leading,
+        label: Text(label),
+        style: OutlinedButton.styleFrom(
+          foregroundColor: color,
+          disabledForegroundColor: color.withValues(alpha: 0.5),
+          side: BorderSide(color: color.withValues(alpha: 0.55), width: 1.5),
+          padding: padding,
+          textStyle: textStyle,
+        ),
+      );
+    }
     return FilledButton.icon(
       onPressed: busy ? null : onPressed,
-      icon: busy
-          ? const SizedBox(
-              width: 20,
-              height: 20,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            )
-          : Icon(icon),
+      icon: leading,
       label: Text(label),
       style: FilledButton.styleFrom(
         backgroundColor: color,
-        padding: const EdgeInsets.symmetric(vertical: 24),
-        textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+        foregroundColor: Colors.white,
+        disabledBackgroundColor: color.withValues(alpha: 0.45),
+        disabledForegroundColor: Colors.white,
+        padding: padding,
+        textStyle: textStyle,
       ),
     );
   }
@@ -678,7 +909,7 @@ class _PunchTile extends StatelessWidget {
     if (punch.inZone != null && punch.siteName != null) {
       where = punch.inZone!
           ? punch.siteName!
-          : '${punch.siteName} · hors zone (${_distance(punch.distanceM)})';
+          : '${punch.siteName} · hors zone (${formatDistance(punch.distanceM)})';
     } else {
       where = '${punch.lat.toStringAsFixed(5)}, ${punch.lng.toStringAsFixed(5)}'
           '${punch.accuracy != null ? ' (±${punch.accuracy!.round()} m)' : ''}';

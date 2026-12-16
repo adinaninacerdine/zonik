@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.2.0+3
+version: 1.8.1+11
 
 environment:
   sdk: ^3.12.2
@@ -44,6 +44,11 @@ dependencies:
   geolocator: ^14.0.3
   camera: ^0.12.0+1
   google_mlkit_face_detection: ^0.13.2
+  # Lecture des QR codes des rondes. Même famille que la détection de visage
+  # (google_mlkit_commons partagé, AAR Maven précompilé : pas de NDK).
+  google_mlkit_barcode_scanning: ^0.14.1
+  # Empreinte SHA-256 des codes de points de contrôle (Dart pur).
+  crypto: ^3.0.6
   uuid: ^4.5.3
   flutter_secure_storage: ^10.3.1
   connectivity_plus: ^7.2.0
@@ -54,6 +59,12 @@ dependencies:
   # d'un AAR Maven précompilé : pas de NDK.
   tflite_flutter: ^0.11.0
   image: ^4.5.0
+  # Carte de l'espace superviseur (tuiles OpenStreetMap). Dart pur : pas de
+  # NDK. flutter_map passe par path_provider, déjà présent (drift_flutter).
+  flutter_map: ^8.2.2
+  latlong2: ^0.9.1
+  # Version affichée sous la connexion, pour savoir quel APK est installé.
+  package_info_plus: ^10.2.0
 
 dev_dependencies:
   flutter_test:
@@ -75,7 +86,7 @@ flutter_launcher_icons:
   android: true
   ios: false
   image_path: "assets/icon/icon.png"
-  adaptive_icon_background: "#FFFFFF"
+  adaptive_icon_background: "#C6F432"
   adaptive_icon_foreground: "assets/icon/icon_foreground.png"
 
 # For information on the generic Dart part of this file, see the
@@ -122,3 +133,14 @@ flutter:
   #
   # For details regarding fonts from package dependencies,
   # see https://flutter.dev/to/font-from-package
+
+  # Police de la marque (titres et logo). Licence OFL : assets/fonts/OFL.txt.
+  fonts:
+    - family: Sora
+      fonts:
+        - asset: assets/fonts/Sora-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/Sora-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/Sora-ExtraBold.ttf
+          weight: 800

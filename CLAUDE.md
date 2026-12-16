@@ -30,6 +30,54 @@ Repo backend : github.com/adinaninacerdine/pointage-saas
 - Liveness V1 : ML Kit détection visage + clignement (pas de reconnaissance d'identité)
 - Test sur téléphone physique (pas d'émulateur — espace disque limité)
 
+## Espace superviseur (lib/features/supervisor/)
+- Accès : bouton « Espace superviseur » sous la connexion agent ; e-mail +
+  mot de passe du tableau de bord (POST /api/auth/admin/login), rôles
+  tenant_admin et supervisor seulement (superadmin refusé).
+- Token sous ses propres clés (supToken, supEmail, supRole) : ne touche
+  jamais à la session agent ni aux pointages en attente du téléphone.
+- Onglets Carte (flutter_map + tuiles OpenStreetMap, User-Agent
+  com.zonik.pointage), Sites (filtre « À traiter »), Agents, Alertes (7 jours).
+  Actualisation auto toutes les 30 s (LiveController).
+- Administration terrain (comptes tenant_admin) : créer un site et le
+  positionner avec le GPS du téléphone (site_placement_screen.dart : meilleur
+  fix des 20 dernières secondes, faux GPS refusé, ou appui sur la carte ;
+  rayon 20–1000 m). Filtre « Sans GPS » dans l'onglet Sites.
+- Onglet Agents (agents_screen.dart) : liste + recherche pour tous ; pour
+  tenant_admin, rattacher un agent à un site (PATCH /api/employees/:id
+  {siteId}), « Rattacher des agents » depuis le détail d'un site, et
+  « Nouvel agent » (POST /api/employees {matricule, fullName, pin, siteId}).
+- ApiClient.send envoie GET/POST/PATCH/PUT/DELETE tels quels (avant la
+  1.5.0, tout sauf GET partait en POST : repositionner un site donnait 404).
+- live_status.dart = portage de src/lib/live-map.ts du dashboard : toute
+  règle de statut changée d'un côté doit l'être de l'autre.
+  Tests : test/live_status_test.dart (mêmes scénarios que le web).
+
+## Rondes (lib/features/rounds/, depuis la 1.6.0)
+- Serveur : pointage-saas/src/modules/rounds (routes /api/rounds). Une ronde =
+  scanner les QR des points de contrôle d'un site dans un créneau.
+- QR = « ZONIK-CP:<code hex> ». GET /api/rounds/mobile ne renvoie que le
+  SHA-256 des codes : l'app reconnaît un QR hors ligne sans pouvoir en forger.
+- Agent : bouton « Ronde » sur l'accueil (visible si l'entreprise a des
+  points), round_screen.dart, lecteur qr_scan_screen.dart (caméra arrière +
+  google_mlkit_barcode_scanning, même conversion NV21 que le liveness).
+- Scans écrits d'abord en local : table round_scan_queue créée en SQL direct
+  dans AppDatabase (pas de codegen Drift, pas de changement de schemaVersion),
+  envoyés par lot à POST /api/rounds/scans/sync (round_repository.dart).
+- Superviseur : icône QR de la barre du haut = visite de contrôle (ne valide
+  pas la ronde) ; le détail d'un site affiche les rondes du jour.
+- currentSlot (round_models.dart) = portage de slots.js du serveur.
+
+## Identité visuelle (piste « Balise », nov. 2026)
+- Encre #0A0F1F + lime #C6F432 ; le lime ne sert qu'en aplat ou sur fond
+  sombre, jamais en texte sur fond clair. Constantes et thème :
+  lib/core/brand.dart (zonikTheme). Logo dessiné : lib/core/zonik_logo.dart.
+- Police Sora (assets/fonts, OFL) pour les titres et le mot « zonik » ; le
+  texte courant reste dans la police système.
+- Icône : fond lime (res/values/colors.xml) + Z encre (ic_launcher_foreground).
+  Sources dans assets/icon/ ; `dart run flutter_launcher_icons` les régénère.
+- Les couleurs de statut (vert, jaune, bleu, orange, rouge) ne changent pas.
+
 ## Contraintes
 - Disque C: presque plein (~2-6 Go libres selon pagefile) : rester économe, pas d'émulateur
 - RAM 8 Go : gradle.properties limité à -Xmx2G (le -Xmx8G du template gonfle le
@@ -86,3 +134,45 @@ DÉFINITIFS et non versionnés : sauvegarde externe obligatoire.
 - Buffer logcat main : 256 Kio, saturé en secondes par MIUI → adb logcat -G 4M
   avant toute session de debug
 - Stockage presque plein : adb shell pm trim-caches 4G libère ~1 Go de caches
+
+## Parcours de pointage (depuis la 1.7.0)
+- Accueil : pastille de connexion dans la barre du haut (En ligne, Envoi…,
+  Hors ligne, Serveur injoignable, Session expirée). Règle dans
+  features/attendance/connection_status.dart (resolveConnection, testée dans
+  test/connection_status_test.dart) ; réseau = connectivity_plus
+  (networkProvider), serveur = état de la sync (connectionProvider).
+- Appui sur Arrivée/Départ : la recherche GPS démarre EN MÊME TEMPS que la
+  caméra (punch_flow.dart : PositionStatus dans un ValueNotifier). L'écran de
+  scan (liveness_screen.dart, paramètre punch) affiche Visage / Position /
+  Heure, attend la position, puis appelle PunchPreview.onVerified.
+- onVerified (home_screen.dart, _record) écrit le pointage en local, lance
+  l'envoi et REMPLACE l'écran de scan par punch_done_screen.dart (pas de
+  retour visible par l'accueil). Résultat plein écran : enregistré (lime),
+  visage à vérifier (orange), pointage signalé hors zone (rouge) ; suit
+  l'envoi de CE pointage en direct ; se ferme seul après 5 s si tout va bien.
+- La logique caméra (NV21, MediaTek, empreinte) de liveness_screen.dart n'a
+  pas changé : seule l'interface et la fin de parcours ont été refaites.
+- 1.7.1 : carte d'état en haut de l'accueil (features/attendance/duty_status.dart,
+  resolveDuty testée dans test/duty_status_test.dart) : « En poste » depuis
+  l'heure d'arrivée avec la durée, « Hors poste », ou « Départ non pointé »
+  après 16 h sans départ. Déduit du dernier pointage non refusé (local, donc
+  valable hors ligne). Le bouton attendu est plein, l'autre en contour ; un
+  pointage qui contredit l'état demande confirmation.
+- 1.8.0 : vacations côté superviseur (features/supervisor/shifts_screen.dart),
+  ouvertes par l'icône calendrier de la barre du haut (administrateur et
+  superviseur). Liste des vacations d'un jour (aujourd'hui + 3 jours), celles
+  à couvrir d'abord ; détail d'une vacation : déclarer un agent absent,
+  remplaçants proposés par le serveur (GET /scheduling/shifts/:id/replacements),
+  ou choix libre d'un agent de terrain. Toute affectation passe par une
+  vérification serveur (assign avec dryRun) : refus expliqué, alertes à
+  confirmer. Rôle déduit : remplacant s'il y a un absent, renfort si la
+  vacation est déjà couverte, titulaire sinon. En ligne uniquement.
+  SupEmployee.category (terrain | administratif) : les administratifs ne sont
+  pas proposés pour une vacation.
+- 1.8.1 : la version se voit partout et remonte au serveur. core/app_version.dart :
+  AppVersion.load() dans main (avant runApp), AppVersionLabel (« v1.8.1 » à côté
+  du titre de l'accueil agent ; en tête du sous-titre de l'espace superviseur),
+  et l'en-tête X-App-Version (« 1.8.1+11 ») ajouté par ApiClient.send à chaque
+  requête. Le serveur la range sur la fiche de l'agent (employees.app_version),
+  visible dans l'écran Employés du tableau de bord.
+

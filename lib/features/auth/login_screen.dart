@@ -2,7 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api_client.dart';
+import '../../core/app_version.dart';
+import '../../core/zonik_logo.dart';
 import '../../providers.dart';
+import '../supervisor/supervisor_login_screen.dart';
 import 'auth_controller.dart';
 
 class LoginScreen extends ConsumerStatefulWidget {
@@ -80,20 +83,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Icon(Icons.fingerprint, size: 72, color: Colors.teal),
-                  const SizedBox(height: 8),
-                  Text(
-                    'Zonik',
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                          fontWeight: FontWeight.bold,
-                        ),
-                  ),
-                  Text(
-                    'Pointage géolocalisé',
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.bodyMedium,
-                  ),
+                  const ZonikLogo(),
                   const SizedBox(height: 32),
                   TextFormField(
                     controller: _tenantController,
@@ -166,6 +156,20 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                           )
                         : const Text('Se connecter'),
                   ),
+                  const SizedBox(height: 24),
+                  TextButton.icon(
+                    onPressed: isLoading
+                        ? null
+                        : () => Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => const SupervisorLoginScreen(),
+                              ),
+                            ),
+                    icon: const Icon(Icons.map_outlined),
+                    label: const Text('Espace superviseur'),
+                  ),
+                  const SizedBox(height: 8),
+                  const AppVersionText(),
                 ],
               ),
             ),

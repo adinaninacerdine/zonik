@@ -1,8 +1,10 @@
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'core/api_client.dart';
 import 'data/database.dart';
+import 'features/attendance/connection_status.dart';
 import 'features/attendance/punch_repository.dart';
 import 'features/attendance/sync_service.dart';
 import 'features/auth/auth_controller.dart';
@@ -74,6 +76,30 @@ final syncStateProvider = StreamProvider<SyncState>((ref) async* {
   final engine = ref.watch(syncEngineProvider);
   yield engine.state;
   yield* engine.states;
+});
+
+/// Réseau disponible (Wi-Fi ou données mobiles). Ne dit pas que le serveur
+/// répond : c'est l'état de la sync qui le dit.
+final networkProvider = StreamProvider<bool>((ref) async* {
+  final connectivity = Connectivity();
+  bool online(List<ConnectivityResult> results) =>
+      results.any((r) => r != ConnectivityResult.none);
+  yield online(await connectivity.checkConnectivity());
+  yield* connectivity.onConnectivityChanged.map(online);
+});
+
+/// État de connexion montré à l'agent (pastille de l'accueil, écran de
+/// résultat du pointage). Tant que le réseau n'est pas connu, on le suppose
+/// présent : la sync dira vite s'il ne l'est pas.
+final connectionProvider = Provider<ConnectionLevel>((ref) {
+  final sync = ref.watch(syncStateProvider).value ?? const SyncState();
+  return resolveConnection(
+    hasNetwork: ref.watch(networkProvider).value ?? true,
+    needsReauth: sync.needsReauth,
+    syncRunning: sync.running,
+    hasSyncError: sync.lastError != null,
+    pending: ref.watch(pendingCountProvider).value ?? 0,
+  );
 });
 
 /// Modèle de reconnaissance faciale (chargé une fois, ~5 Mo en mémoire).

@@ -3,13 +3,16 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:camera/camera.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
 
+import '../../core/brand.dart';
 import '../../core/config.dart';
 import '../../providers.dart';
+import '../attendance/punch_flow.dart';
 import '../face/face_service.dart';
 
 enum LivenessMode {
@@ -50,11 +53,16 @@ class LivenessResult {
 /// Vérification de présence : détecte un visage, exige un clignement
 /// (anti-photo), puis capture l'empreinte faciale pour vérifier l'identité
 /// (mode verify) ou enrôler l'agent (mode enroll).
-/// Retourne un [LivenessResult] via Navigator.pop, null si abandon.
+///
+/// Sans [punch] : retourne un [LivenessResult] via Navigator.pop, null si
+/// abandon. Avec [punch] (pointage) : affiche aussi la position et l'heure,
+/// attend la position, puis passe la main à [PunchPreview.onVerified], qui
+/// enregistre le pointage et remplace cet écran par le résultat.
 class LivenessScreen extends ConsumerStatefulWidget {
-  const LivenessScreen({super.key, this.mode = LivenessMode.verify});
+  const LivenessScreen({super.key, this.mode = LivenessMode.verify, this.punch});
 
   final LivenessMode mode;
+  final PunchPreview? punch;
 
   @override
   ConsumerState<LivenessScreen> createState() => _LivenessScreenState();
@@ -62,8 +70,25 @@ class LivenessScreen extends ConsumerStatefulWidget {
 
 enum _Step { initializing, noFace, waitBlink, eyesClosed, capturing, done, error }
 
-class _LivenessScreenState extends ConsumerState<LivenessScreen> {
+class _LivenessScreenState extends ConsumerState<LivenessScreen>
+    with SingleTickerProviderStateMixin {
   CameraController? _controller;
+
+  /// Ligne lime qui balaie le visage pendant l'analyse.
+  late final AnimationController _scan = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1500),
+  )..repeat(reverse: true);
+
+  /// Résultat de la comparaison d'empreinte (null : pas de référence).
+  bool? _faceMatch;
+
+  /// Visage validé, pointage en cours d'enregistrement.
+  bool _recording = false;
+
+  /// Délai max d'attente de la position une fois le visage validé (au-delà
+  /// du délai GPS, la recherche a forcément abouti ou échoué).
+  static const _positionWait = Duration(seconds: 25);
   late final FaceDetector _detector;
   bool _processing = false;
   _Step _step = _Step.initializing;
@@ -368,10 +393,12 @@ class _LivenessScreenState extends ConsumerState<LivenessScreen> {
       debugPrint(
           'face/diag: score=${best!.toStringAsFixed(3)} seuil=${AppConfig.faceMatchThreshold}');
     }
+    final match = best == null ? null : best >= AppConfig.faceMatchThreshold;
+    if (mounted) setState(() => _faceMatch = match);
     await _finish(LivenessResult(
       alive: true,
       faceScore: best,
-      faceMatch: best == null ? null : best >= AppConfig.faceMatchThreshold,
+      faceMatch: match,
       photoJpeg: _witness,
     ));
   }
@@ -380,9 +407,39 @@ class _LivenessScreenState extends ConsumerState<LivenessScreen> {
     _timeoutTimer?.cancel();
     await _stopStream();
     if (!mounted) return;
-    // Petit délai pour que l'utilisateur voie la validation.
-    await Future<void>.delayed(const Duration(milliseconds: 400));
-    if (mounted) Navigator.of(context).pop(result);
+    final punch = widget.punch;
+    if (punch == null) {
+      // Petit délai pour que l'utilisateur voie la validation.
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      if (mounted) Navigator.of(context).pop(result);
+      return;
+    }
+    // Pointage : la position a été cherchée pendant le scan ; on l'attend si
+    // elle n'est pas encore là, on laisse voir les trois coches, puis on
+    // enregistre.
+    await _waitForPosition(punch.position);
+    if (!mounted) return;
+    await Future<void>.delayed(const Duration(milliseconds: 700));
+    if (!mounted) return;
+    setState(() => _recording = true);
+    await punch.onVerified(result);
+  }
+
+  Future<void> _waitForPosition(ValueListenable<PositionStatus> position) async {
+    if (position.value is! PositionSearching) return;
+    final settled = Completer<void>();
+    void listener() {
+      if (position.value is! PositionSearching && !settled.isCompleted) {
+        settled.complete();
+      }
+    }
+
+    position.addListener(listener);
+    try {
+      await settled.future.timeout(_positionWait, onTimeout: () {});
+    } finally {
+      position.removeListener(listener);
+    }
   }
 
   /// Conversion CameraImage -> InputImage (NV21 Android / BGRA iOS),
@@ -515,93 +572,335 @@ class _LivenessScreenState extends ConsumerState<LivenessScreen> {
 
   @override
   void dispose() {
+    _scan.dispose();
     _timeoutTimer?.cancel();
     _controller?.dispose();
     _detector.close();
     super.dispose();
   }
 
+
   String get _instruction => switch (_step) {
+        _ when _recording => 'Enregistrement…',
         _Step.initializing => 'Ouverture de la caméra…',
-        _Step.noFace => 'Placez votre visage dans le cadre',
+        _Step.noFace => 'Placez votre visage dans l\'ovale',
         _Step.waitBlink => 'Clignez des yeux',
         _Step.eyesClosed => 'Rouvrez les yeux…',
         _Step.capturing => 'Ne bougez pas…',
         _Step.done => widget.mode == LivenessMode.enroll
-            ? 'Visage enregistré ✓'
-            : 'Vérification réussie ✓',
+            ? 'Visage enregistré'
+            : widget.punch == null
+                ? 'Vérification réussie'
+                : 'Visage vérifié',
         _Step.error => _errorMessage,
       };
 
+  /// Ligne « Visage » de la liste de vérifications.
+  ({String text, _CheckState state}) get _faceCheck {
+    if (_step != _Step.done) {
+      return (text: 'en cours…', state: _CheckState.pending);
+    }
+    return switch (_faceMatch) {
+      true => (text: 'reconnu', state: _CheckState.ok),
+      false => (text: 'à vérifier', state: _CheckState.warning),
+      null => (text: 'présent', state: _CheckState.ok),
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
-    final controller = _controller;
-    return Scaffold(
-      backgroundColor: Colors.black,
-      appBar: AppBar(
-        title: Text(widget.mode == LivenessMode.enroll
+    final punch = widget.punch;
+    final title = punch?.title ??
+        (widget.mode == LivenessMode.enroll
             ? 'Enregistrement du visage'
-            : 'Vérification de présence'),
-        backgroundColor: Colors.black,
+            : 'Vérification de présence');
+    return Scaffold(
+      backgroundColor: Brand.ink,
+      appBar: AppBar(
+        backgroundColor: Brand.ink,
         foregroundColor: Colors.white,
+        elevation: 0,
+        leading: IconButton(
+          tooltip: 'Annuler',
+          icon: const Icon(Icons.close),
+          onPressed: _recording ? null : () => Navigator.of(context).maybePop(),
+        ),
+        title: Text(
+          title,
+          style: const TextStyle(
+            fontFamily: Brand.fontFamily,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
       ),
-      body: Column(
+      body: SafeArea(
+        top: false,
+        child: _step == _Step.error ? _buildError() : _buildScan(punch),
+      ),
+    );
+  }
+
+  Widget _buildError() {
+    return Padding(
+      padding: const EdgeInsets.all(28),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Expanded(
-            child: Center(
-              child: _step == _Step.error
-                  ? Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Text(
-                            _errorMessage,
-                            style: const TextStyle(color: Colors.white),
-                            textAlign: TextAlign.center,
-                          ),
-                          const SizedBox(height: 24),
-                          FilledButton.icon(
-                            onPressed: _retry,
-                            icon: const Icon(Icons.refresh),
-                            label: const Text('Réessayer'),
-                          ),
-                        ],
+          const Icon(Icons.face_retouching_off, color: Color(0xFFF2C36B), size: 56),
+          const SizedBox(height: 20),
+          Text(
+            _errorMessage,
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: Colors.white, fontSize: 16, height: 1.45),
+          ),
+          const SizedBox(height: 28),
+          SizedBox(
+            height: 54,
+            child: FilledButton.icon(
+              onPressed: _retry,
+              style: FilledButton.styleFrom(
+                backgroundColor: Brand.lime,
+                foregroundColor: Brand.ink,
+              ),
+              icon: const Icon(Icons.refresh),
+              label: const Text('Réessayer'),
+            ),
+          ),
+          const SizedBox(height: 8),
+          TextButton(
+            onPressed: () => Navigator.of(context).maybePop(),
+            style: TextButton.styleFrom(foregroundColor: const Color(0xFFB0BBD4)),
+            child: const Text('Annuler'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildScan(PunchPreview? punch) {
+    final controller = _controller;
+    final done = _step == _Step.done;
+    final scanning = !done && _step != _Step.initializing;
+    final face = _faceCheck;
+
+    return Column(
+      children: [
+        if (punch != null)
+          const Padding(
+            padding: EdgeInsets.fromLTRB(24, 0, 24, 4),
+            child: Text(
+              'Vérification du visage et de la position',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Color(0xFF8792AE), fontSize: 14),
+            ),
+          ),
+        Expanded(
+          child: Center(
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 300),
+              width: 248,
+              height: 312,
+              padding: const EdgeInsets.all(4),
+              decoration: ShapeDecoration(
+                shape: OvalBorder(
+                  side: BorderSide(
+                    color: done ? Brand.lime : Colors.white.withValues(alpha: 0.28),
+                    width: done ? 4 : 2,
+                  ),
+                ),
+              ),
+              child: ClipOval(
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    const ColoredBox(color: Color(0xFF141B33)),
+                    if (controller != null && controller.value.isInitialized)
+                      FittedBox(
+                        fit: BoxFit.cover,
+                        child: SizedBox(
+                          width: controller.value.previewSize?.height ?? 240,
+                          height: controller.value.previewSize?.width ?? 304,
+                          child: CameraPreview(controller),
+                        ),
+                      )
+                    else
+                      const Center(
+                        child: CircularProgressIndicator(color: Brand.lime),
                       ),
-                    )
-                  : (controller == null || !controller.value.isInitialized)
-                      ? const CircularProgressIndicator()
-                      : ClipOval(
-                          child: SizedBox(
-                            width: 280,
-                            height: 360,
-                            child: FittedBox(
-                              fit: BoxFit.cover,
-                              child: SizedBox(
-                                width: controller.value.previewSize?.height ??
-                                    280,
-                                height: controller.value.previewSize?.width ??
-                                    360,
-                                child: CameraPreview(controller),
-                              ),
+                    if (scanning)
+                      AnimatedBuilder(
+                        animation: _scan,
+                        builder: (context, _) => Align(
+                          alignment: Alignment(0, _scan.value * 1.8 - 0.9),
+                          child: Container(
+                            height: 3,
+                            margin: const EdgeInsets.symmetric(horizontal: 14),
+                            decoration: BoxDecoration(
+                              color: Brand.lime,
+                              borderRadius: BorderRadius.circular(2),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Brand.lime.withValues(alpha: 0.65),
+                                  blurRadius: 18,
+                                  spreadRadius: 3,
+                                ),
+                              ],
                             ),
                           ),
                         ),
+                      ),
+                    if (done)
+                      ColoredBox(
+                        color: Brand.ink.withValues(alpha: 0.35),
+                        child: Center(
+                          child: TweenAnimationBuilder<double>(
+                            tween: Tween(begin: 0.3, end: 1),
+                            duration: const Duration(milliseconds: 450),
+                            curve: Curves.elasticOut,
+                            builder: (context, scale, child) =>
+                                Transform.scale(scale: scale, child: child),
+                            child: Container(
+                              width: 76,
+                              height: 76,
+                              decoration: const BoxDecoration(
+                                color: Brand.lime,
+                                shape: BoxShape.circle,
+                              ),
+                              child: const Icon(Icons.check_rounded, size: 46, color: Brand.ink),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
             ),
           ),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(24),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 4, 24, 16),
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 200),
             child: Text(
               _instruction,
+              key: ValueKey(_instruction),
               textAlign: TextAlign.center,
               style: TextStyle(
-                color: _step == _Step.done ? Colors.greenAccent : Colors.white,
-                fontSize: 18,
+                color: done ? Brand.lime : Colors.white,
+                fontFamily: Brand.fontFamily,
+                fontSize: 20,
                 fontWeight: FontWeight.w600,
               ),
             ),
           ),
+        ),
+        if (punch != null)
+          Container(
+            margin: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.06),
+              borderRadius: BorderRadius.circular(18),
+            ),
+            child: Column(
+              children: [
+                _CheckRow(
+                  icon: Icons.face_retouching_natural,
+                  label: 'Visage',
+                  value: face.text,
+                  state: face.state,
+                ),
+                ValueListenableBuilder<PositionStatus>(
+                  valueListenable: punch.position,
+                  builder: (context, status, _) => _CheckRow(
+                    icon: Icons.location_on_outlined,
+                    label: 'Position',
+                    value: positionLine(status),
+                    state: switch (status) {
+                      PositionSearching() => _CheckState.pending,
+                      PositionFailed() => _CheckState.error,
+                      PositionFound(:final zone) when zone.inZone == false => _CheckState.error,
+                      PositionFound() => _CheckState.ok,
+                    },
+                  ),
+                ),
+                _CheckRow(
+                  icon: Icons.schedule,
+                  label: 'Heure',
+                  value: [punch.time, ?punch.timeNote].join(', '),
+                  state: punch.timeNote == null || punch.timeNote == 'vérifiée'
+                      ? _CheckState.ok
+                      : _CheckState.warning,
+                  last: true,
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+enum _CheckState { pending, ok, warning, error }
+
+/// Une ligne de la liste « Visage / Position / Heure ».
+class _CheckRow extends StatelessWidget {
+  const _CheckRow({
+    required this.icon,
+    required this.label,
+    required this.value,
+    required this.state,
+    this.last = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final String value;
+  final _CheckState state;
+  final bool last;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = switch (state) {
+      _CheckState.pending => const Color(0xFFB0BBD4),
+      _CheckState.ok => Brand.lime,
+      _CheckState.warning => const Color(0xFFF2C36B),
+      _CheckState.error => const Color(0xFFFF8A8E),
+    };
+    final Widget status = switch (state) {
+      _CheckState.pending => const SizedBox(
+          width: 16,
+          height: 16,
+          child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFFB0BBD4)),
+        ),
+      _CheckState.ok => const Icon(Icons.check_circle, color: Brand.lime, size: 18),
+      _CheckState.warning => const Icon(Icons.error, color: Color(0xFFF2C36B), size: 18),
+      _CheckState.error => const Icon(Icons.error, color: Color(0xFFFF8A8E), size: 18),
+    };
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 11),
+      decoration: BoxDecoration(
+        border: last
+            ? null
+            : Border(bottom: BorderSide(color: Colors.white.withValues(alpha: 0.08))),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, color: const Color(0xFFB0BBD4), size: 20),
+          const SizedBox(width: 10),
+          Text(label, style: const TextStyle(color: Color(0xFFB0BBD4), fontSize: 14)),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              value,
+              textAlign: TextAlign.right,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: color, fontSize: 14, fontWeight: FontWeight.w600),
+            ),
+          ),
+          const SizedBox(width: 8),
+          status,
         ],
       ),
     );

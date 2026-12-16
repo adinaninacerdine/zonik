@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/brand.dart';
 import 'auth_controller.dart';
 
 /// Écran obligatoire à la première connexion : l'agent remplace le PIN
@@ -78,7 +79,7 @@ class _ChangePinScreenState extends ConsumerState<ChangePinScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const Icon(Icons.lock_reset, size: 64, color: Colors.teal),
+                const Icon(Icons.lock_reset, size: 64, color: Brand.ink),
                 const SizedBox(height: 12),
                 Text(
                   session?.fullName.isNotEmpty == true

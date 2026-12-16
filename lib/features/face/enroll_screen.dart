@@ -62,8 +62,8 @@ class _EnrollScreenState extends ConsumerState<EnrollScreen> {
             const Icon(Icons.face_retouching_natural, size: 96),
             const SizedBox(height: 24),
             const Text(
-              'Première connexion sur ce téléphone :\n'
-              'votre visage doit être enregistré.',
+              'Première connexion sur ce téléphone.\n'
+              'Votre visage doit être enregistré.',
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
             ),

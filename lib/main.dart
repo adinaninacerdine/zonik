@@ -2,13 +2,18 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'core/app_version.dart';
+import 'core/brand.dart';
 import 'features/attendance/home_screen.dart';
 import 'features/auth/auth_controller.dart';
 import 'features/auth/change_pin_screen.dart';
 import 'features/auth/login_screen.dart';
+import 'features/supervisor/supervisor_controller.dart';
+import 'features/supervisor/supervisor_home_screen.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await AppVersion.load();
   await SystemChrome.setPreferredOrientations([
     DeviceOrientation.portraitUp,
   ]);
@@ -23,10 +28,7 @@ class ZonikApp extends StatelessWidget {
     return MaterialApp(
       title: 'Zonik',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
-        useMaterial3: true,
-      ),
+      theme: zonikTheme(),
       home: const _Root(),
     );
   }
@@ -34,6 +36,7 @@ class ZonikApp extends StatelessWidget {
 
 /// Aiguillage : pas de session -> login ; PIN d'amorçage -> changement
 /// obligatoire ; sinon -> accueil (enrôlement du visage puis pointage).
+/// Superviseur connecté (et aucun agent) -> espace superviseur.
 class _Root extends ConsumerWidget {
   const _Root();
 
@@ -44,6 +47,12 @@ class _Root extends ConsumerWidget {
     final session = auth.value;
     if (session != null && session.mustChangePin) {
       return const ChangePinScreen();
+    }
+    // L'espace superviseur ne s'ouvre que depuis l'écran de connexion des
+    // agents : une session agent active garde toujours la main.
+    final supervisor = ref.watch(supervisorAuthProvider).value;
+    if (session == null && supervisor != null) {
+      return const SupervisorHomeScreen();
     }
     return auth.when(
       loading: () => const Scaffold(
