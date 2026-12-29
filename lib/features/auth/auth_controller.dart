@@ -18,8 +18,10 @@ class AuthController extends AsyncNotifier<Session?> {
     state = const AsyncLoading();
     state = await AsyncValue.guard(() {
       return ref.read(authRepositoryProvider).login(
-            tenantSlug: tenantSlug.trim(),
-            matricule: matricule.trim(),
+            // Une seule écriture : « Brava » et « brava », c'est la même
+            // entreprise, et le même agent sur ce téléphone.
+            tenantSlug: tenantSlug.trim().toLowerCase(),
+            matricule: matricule.trim().toUpperCase(),
             pin: pin.trim(),
           );
     });

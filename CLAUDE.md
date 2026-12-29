@@ -183,4 +183,25 @@ DÉFINITIFS et non versionnés : sauvegarde externe obligatoire.
   compressées dans l'APK, extraites à l'installation) dans build.gradle.kts, et
   --split-debug-info dans tool/build_apk.sh. Pistes non faites : retirer le
   délégué GPU de TFLite, remplacer le lecteur de QR ML Kit par plus léger.
-
+- 1.8.3 : la validation du visage compte vraiment. features/face/face_repository.dart :
+  FaceState (unknown, disabled, missing, pending, validated, rejected), refresh()
+  lit GET /api/face/profile et aligne la copie locale (entreprise sans le module :
+  rien n'est demandé ; refusé : copie effacée, l'agent recommence), et la copie
+  locale appartient à UN agent (clé faceOwner) : un autre agent sur le même
+  téléphone ne pointe jamais contre le visage du précédent. Accueil : _checkFace()
+  au lancement et à chaque retour dans l'app, bandeau « en attente de validation »
+  (l'agent peut pointer en attendant, le serveur note face_pending) ou « refusé ».
+  Va avec le serveur : anomalies face_pending / face_not_enrolled (notées) et
+  face_rejected (suspect), profil sans empreinte quand il est refusé.
+  Aussi en 1.8.3, espace superviseur : le titre rétrécit au lieu d'être coupé
+  (FittedBox), icônes de la barre resserrées, sous-titre « version · à jour HH:MM ·
+  e-mail » sur une ligne (c'est l'e-mail qui s'abrège), la boîte « Se déconnecter ? »
+  rappelle le compte ; écran de connexion agent : « Code entreprise » (plus « slug »).
+- 1.8.4 : le superviseur reste connecté. Le token d'accès dure 15 min ; sur un
+  401, SupervisorRepository.withToken() en demande un autre
+  (POST /api/auth/admin/refresh, jeton de 30 jours glissants) et rejoue la
+  requête une fois. Seul un refus du serveur (401) déconnecte, jamais une panne
+  réseau. Mot de passe changé ou compte supprimé : session coupée partout.
+  Aussi en 1.8.4, première connexion : « Code entreprise » vide au départ (plus
+  « demo »), code et matricule acceptés en majuscules ou minuscules, et l'écran
+  « Choisissez votre PIN » accepte un PIN reçu de 4 à 8 chiffres.

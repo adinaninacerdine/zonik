@@ -17,7 +17,7 @@ class LoginScreen extends ConsumerStatefulWidget {
 
 class _LoginScreenState extends ConsumerState<LoginScreen> {
   final _formKey = GlobalKey<FormState>();
-  final _tenantController = TextEditingController(text: 'demo');
+  final _tenantController = TextEditingController();
   final _matriculeController = TextEditingController();
   final _pinController = TextEditingController();
   bool _obscurePin = true;
@@ -88,10 +88,12 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   TextFormField(
                     controller: _tenantController,
                     decoration: const InputDecoration(
-                      labelText: 'Entreprise (slug)',
+                      labelText: 'Code entreprise',
+                      helperText: 'Donné par votre bureau',
                       prefixIcon: Icon(Icons.business),
                       border: OutlineInputBorder(),
                     ),
+                    autocorrect: false,
                     textInputAction: TextInputAction.next,
                     validator: (v) =>
                         (v == null || v.trim().isEmpty) ? 'Requis' : null,

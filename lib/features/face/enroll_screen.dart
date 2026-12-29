@@ -4,11 +4,15 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../providers.dart';
 import '../liveness/liveness_screen.dart';
 
-/// Enrôlement du visage de référence, exigé au premier login sur l'appareil.
-/// L'empreinte + une photo témoin partent au serveur (statut « en attente »)
-/// pour validation par un superviseur dans le dashboard.
+/// Enregistrement du visage de référence, demandé à la première connexion
+/// (ou après un refus du bureau). L'empreinte et une photo témoin partent au
+/// serveur, « en attente » : c'est le bureau qui valide ou refuse, dans son
+/// espace (menu Visages).
 class EnrollScreen extends ConsumerStatefulWidget {
-  const EnrollScreen({super.key});
+  const EnrollScreen({super.key, this.rejected = false});
+
+  /// Vrai quand le bureau a refusé le visage précédent.
+  final bool rejected;
 
   @override
   ConsumerState<EnrollScreen> createState() => _EnrollScreenState();
@@ -61,18 +65,21 @@ class _EnrollScreenState extends ConsumerState<EnrollScreen> {
           children: [
             const Icon(Icons.face_retouching_natural, size: 96),
             const SizedBox(height: 24),
-            const Text(
-              'Première connexion sur ce téléphone.\n'
-              'Votre visage doit être enregistré.',
+            Text(
+              widget.rejected
+                  ? 'Votre visage a été refusé par votre bureau.\n'
+                      'Enregistrez-le à nouveau.'
+                  : 'Première connexion.\n'
+                      'Votre visage doit être enregistré.',
               textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
             ),
             const SizedBox(height: 12),
             Text(
               'Il servira à vérifier votre identité à chaque pointage. '
-              'Un superviseur validera cet enregistrement. '
-              'Placez-vous dans un endroit éclairé, sans lunettes de soleil '
-              'ni masque.',
+              'Votre bureau doit le valider : vous pouvez pointer en '
+              'attendant. Placez-vous dans un endroit éclairé, sans lunettes '
+              'de soleil ni masque.',
               textAlign: TextAlign.center,
               style: TextStyle(color: Colors.grey.shade600),
             ),

@@ -81,12 +81,15 @@ class _SupervisorHomeScreenState extends ConsumerState<SupervisorHomeScreen> {
   }
 
   Future<void> _logout() async {
+    final email = ref.read(supervisorAuthProvider).value?.email;
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Se déconnecter ?'),
-        content: const Text(
-            'Vous reviendrez à l\'écran de pointage des agents.'),
+        content: Text([
+          if (email != null) 'Compte : $email.',
+          'Vous reviendrez à l\'écran de pointage des agents.',
+        ].join('\n')),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
@@ -123,9 +126,9 @@ class _SupervisorHomeScreenState extends ConsumerState<SupervisorHomeScreen> {
     final actor = _visitActor;
     if (actor == null) return;
     try {
-      final token = await ref.read(supervisorRepositoryProvider).currentToken();
-      if (token == null) return;
-      await ref.read(roundRepositoryProvider).sync(actor: actor, token: token);
+      final rounds = ref.read(roundRepositoryProvider);
+      await ref.read(supervisorRepositoryProvider).withToken(
+          (token) => rounds.sync(actor: actor, token: token));
     } catch (e) {
       debugPrint('rondes: envoi des visites impossible ($e)');
     }
@@ -151,9 +154,8 @@ class _SupervisorHomeScreenState extends ConsumerState<SupervisorHomeScreen> {
     try {
       final position = await rounds.bestEffortPosition();
       await rounds.record(actor: actor, code: code, position: position);
-      final token = await supervisor.currentToken();
-      if (token == null) return;
-      final report = await rounds.sync(actor: actor, token: token);
+      final report = await supervisor.withToken(
+          (token) => rounds.sync(actor: actor, token: token));
       if (report.rejected > 0) {
         message = 'QR code refusé : point inconnu ou désactivé.';
       } else if (report.pending > 0) {
@@ -273,15 +275,25 @@ class _SupervisorHomeScreenState extends ConsumerState<SupervisorHomeScreen> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Zonik · Superviseur'),
+            // Quatre icônes à droite : sur un petit écran le titre rétrécit
+            // au lieu d'être coupé (« Zonik · Su… »).
+            const FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text('Zonik · Superviseur'),
+            ),
             if (session != null)
               Text(
+                // L'heure de mise à jour d'abord : si la ligne est trop
+                // longue, c'est l'e-mail qui est abrégé, pas l'heure.
                 [
                   if (AppVersion.name != null) 'v${AppVersion.name}',
-                  session.email,
                   if (live.lastUpdated != null)
-                    'mis à jour ${_time(live.lastUpdated!)}',
+                    'à jour ${_time(live.lastUpdated!)}',
+                  session.email,
                 ].join(' · '),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: Theme.of(context).textTheme.bodySmall,
               ),
           ],
@@ -290,16 +302,19 @@ class _SupervisorHomeScreenState extends ConsumerState<SupervisorHomeScreen> {
           if (session?.canConfigure ?? false)
             IconButton(
               tooltip: 'Vacations : affecter, remplacer',
+              visualDensity: VisualDensity.compact,
               onPressed: _openShifts,
               icon: const Icon(Icons.event_available),
             ),
           IconButton(
             tooltip: 'Visite de contrôle : scanner un point',
+            visualDensity: VisualDensity.compact,
             onPressed: _scanVisit,
             icon: const Icon(Icons.qr_code_scanner),
           ),
           IconButton(
             tooltip: 'Actualiser',
+            visualDensity: VisualDensity.compact,
             onPressed: live.refreshing ? null : _refresh,
             icon: live.refreshing
                 ? const SizedBox(
@@ -311,6 +326,7 @@ class _SupervisorHomeScreenState extends ConsumerState<SupervisorHomeScreen> {
           ),
           IconButton(
             tooltip: 'Se déconnecter',
+            visualDensity: VisualDensity.compact,
             onPressed: _logout,
             icon: const Icon(Icons.logout),
           ),

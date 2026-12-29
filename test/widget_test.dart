@@ -25,7 +25,7 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.text('Entreprise (slug)'), findsOneWidget);
+    expect(find.text('Code entreprise'), findsOneWidget);
     expect(find.text('Matricule'), findsOneWidget);
     expect(find.text('Code PIN'), findsOneWidget);
     expect(find.text('Se connecter'), findsOneWidget);

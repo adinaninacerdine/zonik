@@ -12,6 +12,7 @@ import '../../data/database.dart';
 import '../../providers.dart';
 import '../auth/auth_controller.dart';
 import '../face/enroll_screen.dart';
+import '../face/face_repository.dart';
 import '../liveness/liveness_screen.dart';
 import '../planning/planning_repository.dart';
 import '../rounds/round_providers.dart';
@@ -34,6 +35,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     with WidgetsBindingObserver {
   bool _busy = false;
 
+  /// Où en est le visage de l'agent (en attente, validé, refusé…).
+  FaceState _face = FaceState.unknown;
+  bool _enrolling = false;
+
   /// Rafraîchit la durée « En poste depuis… » sans action de l'agent.
   Timer? _clock;
 
@@ -48,7 +53,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     // première sync (pointages + planning/sites).
     Future.microtask(() {
       ref.read(syncServiceProvider).start();
-      _ensureEnrolled();
+      _checkFace();
       _refreshRounds();
     });
   }
@@ -66,6 +71,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     if (state == AppLifecycleState.resumed) {
       ref.read(syncServiceProvider).kick();
       _refreshRounds();
+      // Le bureau a peut-être validé ou refusé le visage entre-temps.
+      _checkFace();
     }
   }
 
@@ -95,24 +102,39 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     if (mounted) ref.invalidate(agentRoundsContextProvider);
   }
 
-  /// Premier lancement sur cet appareil : sans empreinte faciale locale,
-  /// on tente de récupérer le profil serveur (réinstallation), sinon
-  /// l'enrôlement est obligatoire avant de pouvoir pointer.
-  Future<void> _ensureEnrolled() async {
+  /// Visage : demande au serveur où il en est (lancement, retour dans l'app).
+  /// Jamais enregistré, ou refusé par le bureau : l'enregistrement s'ouvre.
+  /// En attente : l'accueil l'affiche, l'agent peut pointer en attendant.
+  /// Entreprise sans vérification du visage : rien n'est demandé.
+  Future<void> _checkFace() async {
+    if (_enrolling) return; // enregistrement en cours : rien à redemander
     final faces = ref.read(faceRepositoryProvider);
-    if (await faces.localEmbedding() != null) return;
-    try {
-      if (await faces.pullRemoteProfile()) return;
-    } catch (e) {
-      // Hors ligne ou serveur pas encore à jour : on n'insiste pas, la
-      // vérification d'identité sera simplement inactive (score null).
-      debugPrint('face: profil distant indisponible ($e)');
-      return;
-    }
-    if (!mounted) return;
-    await Navigator.of(context).push<bool>(
-      MaterialPageRoute(builder: (_) => const EnrollScreen()),
+    final state = await faces.refresh();
+    if (!mounted || _enrolling) return;
+    setState(() => _face = state);
+    final needsFace =
+        state == FaceState.missing || state == FaceState.rejected;
+    if (needsFace) await _enrollFace();
+  }
+
+  Future<void> _enrollFace() async {
+    if (_enrolling || _busy) return;
+    _enrolling = true;
+    final messenger = ScaffoldMessenger.of(context);
+    final done = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => EnrollScreen(rejected: _face == FaceState.rejected),
+      ),
     );
+    _enrolling = false;
+    if (!mounted) return;
+    if (done == true) {
+      setState(() => _face = FaceState.pending);
+      messenger.showSnackBar(const SnackBar(
+        content: Text(
+            'Visage envoyé. Il attend la validation de votre bureau.'),
+      ));
+    }
   }
 
   Future<Position> _getPosition() async {
@@ -463,6 +485,33 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             ),
           ),
           DutyCard(status: duty, now: now),
+          if (_face == FaceState.pending)
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: _Banner(
+                color: Colors.orange,
+                icon: Icons.hourglass_top,
+                text: 'Visage en attente de validation par votre bureau. '
+                    'Vous pouvez pointer en attendant.',
+              ),
+            ),
+          if (_face == FaceState.rejected || _face == FaceState.missing)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: _Banner(
+                color: Colors.red,
+                icon: Icons.face_retouching_off,
+                text: _face == FaceState.rejected
+                    ? 'Votre visage a été refusé par votre bureau. '
+                        'Enregistrez-le à nouveau.'
+                    : 'Votre visage n\'est pas enregistré.',
+                action: TextButton(
+                  onPressed: _enrollFace,
+                  child: Text(
+                      _face == FaceState.rejected ? 'Refaire' : 'Enregistrer'),
+                ),
+              ),
+            ),
           _SyncPanel(
             state: sync,
             connection: connection,

@@ -109,10 +109,13 @@ final faceServiceProvider = FutureProvider<FaceService>((ref) async {
   return service;
 });
 
+/// Lié à l'agent connecté : le visage gardé sur le téléphone est le sien,
+/// jamais celui d'un autre agent passé avant lui sur l'appareil.
 final faceRepositoryProvider = Provider<FaceRepository>((ref) {
   return FaceRepository(
     api: ref.watch(apiClientProvider),
     storage: ref.watch(secureStorageProvider),
+    owner: ref.watch(ownerProvider),
   );
 });
 

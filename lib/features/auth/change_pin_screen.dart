@@ -100,7 +100,10 @@ class _ChangePinScreenState extends ConsumerState<ChangePinScreen> {
                 _PinField(
                   controller: _currentController,
                   label: 'PIN reçu',
-                  validator: _validatePin,
+                  // Le PIN reçu a pu être créé avec 7 ou 8 chiffres.
+                  maxLength: 8,
+                  validator: (v) =>
+                      (v == null || v.length < 4) ? 'PIN reçu incomplet' : null,
                 ),
                 const SizedBox(height: 16),
                 _PinField(
@@ -158,12 +161,14 @@ class _PinField extends StatefulWidget {
     required this.controller,
     required this.label,
     required this.validator,
+    this.maxLength = 6,
     this.onSubmitted,
   });
 
   final TextEditingController controller;
   final String label;
   final String? Function(String?) validator;
+  final int maxLength;
   final ValueChanged<String>? onSubmitted;
 
   @override
@@ -190,7 +195,7 @@ class _PinFieldState extends State<_PinField> {
       keyboardType: TextInputType.number,
       inputFormatters: [
         FilteringTextInputFormatter.digitsOnly,
-        LengthLimitingTextInputFormatter(6),
+        LengthLimitingTextInputFormatter(widget.maxLength),
       ],
       textInputAction: widget.onSubmitted == null
           ? TextInputAction.next

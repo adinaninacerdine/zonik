@@ -29,6 +29,7 @@ class SupervisorRepository {
   SupervisorRepository({required this.api, required this.storage});
 
   static const _kToken = 'supToken';
+  static const _kRefresh = 'supRefreshToken';
   static const _kEmail = 'supEmail';
   static const _kRole = 'supRole';
 
@@ -71,13 +72,82 @@ class SupervisorRepository {
     }
     await storage.write(key: _kEmail, value: email);
     await storage.write(key: _kRole, value: role);
+    // Un serveur plus ancien n'en envoie pas : la session dure alors le
+    // temps du token.
+    final refresh = json['refreshToken'] as String?;
+    if (refresh == null) {
+      await storage.delete(key: _kRefresh);
+    } else {
+      await storage.write(key: _kRefresh, value: refresh);
+    }
     await storage.write(key: _kToken, value: token);
     return SupervisorSession(email: email, role: role);
   }
 
   Future<void> logout() async {
+    await storage.delete(key: _kRefresh);
     await storage.delete(key: _kToken);
   }
+
+  /// Renouvellement en cours : plusieurs requêtes refusées en même temps
+  /// (la carte en lance cinq) n'en déclenchent qu'un.
+  Future<String>? _renewing;
+
+  Future<String> _renew() =>
+      _renewing ??= _doRenew().whenComplete(() => _renewing = null);
+
+  /// Demande un nouveau token sans mot de passe. Lève une erreur 401
+  /// seulement si le serveur refuse vraiment (compte supprimé, mot de passe
+  /// changé, trop longtemps sans servir). Une panne réseau remonte comme une
+  /// panne réseau : elle ne déconnecte pas.
+  Future<String> _doRenew() async {
+    final refresh = await storage.read(key: _kRefresh);
+    if (refresh == null) {
+      throw ApiException(401, 'Session expirée, reconnectez-vous.');
+    }
+    final json = await api.post(
+      '/api/auth/admin/refresh',
+      {'refreshToken': refresh},
+      authenticated: false,
+    );
+    final token = json['token'] as String?;
+    if (token == null) {
+      throw ApiException(null, 'Réponse du serveur invalide (token absent).');
+    }
+    // Déconnecté ou reconnecté pendant l'appel : ne pas rouvrir l'ancienne
+    // session.
+    if (await storage.read(key: _kRefresh) != refresh) {
+      throw ApiException(401, 'Session expirée, reconnectez-vous.');
+    }
+    final next = json['refreshToken'] as String?;
+    if (next != null) await storage.write(key: _kRefresh, value: next);
+    final role = json['role']?.toString();
+    if (role != null) await storage.write(key: _kRole, value: role);
+    await storage.write(key: _kToken, value: token);
+    return token;
+  }
+
+  /// Exécute [call] avec le token de la session. S'il a expiré, le renouvelle
+  /// et recommence une seule fois.
+  Future<T> withToken<T>(Future<T> Function(String token) call) async {
+    final token = await _token();
+    try {
+      return await call(token);
+    } on ApiException catch (e) {
+      if (!e.isUnauthorized) rethrow;
+    }
+    // Une autre requête l'a peut-être déjà renouvelé entre-temps.
+    final current = await _token();
+    return call(current != token ? current : await _renew());
+  }
+
+  /// Requête au nom du superviseur. Le token est relu au moment de l'envoi.
+  Future<ApiResponse> _send(
+    String method,
+    String path, {
+    Map<String, dynamic>? body,
+  }) =>
+      withToken((token) => api.send(method, path, body: body, bearer: token));
 
   /// Dernier e-mail utilisé, pour pré-remplir la connexion.
   Future<String?> lastEmail() => storage.read(key: _kEmail);
@@ -94,13 +164,13 @@ class SupervisorRepository {
       Uri(path: base, queryParameters: params.isEmpty ? null : params)
           .toString();
 
-  Future<List<dynamic>> _getList(String path, String token) async {
-    final res = await api.send('GET', path, bearer: token);
+  Future<List<dynamic>> _getList(String path) async {
+    final res = await _send('GET', path);
     return res.body is List ? res.body as List<dynamic> : const [];
   }
 
-  Future<Map<String, dynamic>> _getMap(String path, String token) async {
-    final res = await api.send('GET', path, bearer: token);
+  Future<Map<String, dynamic>> _getMap(String path) async {
+    final res = await _send('GET', path);
     return res.json;
   }
 
@@ -124,9 +194,7 @@ class SupervisorRepository {
     required double lng,
     required double radiusM,
   }) async {
-    final token = await _token();
-    final res = await api.send('POST', '/api/sites',
-        bearer: token,
+    final res = await _send('POST', '/api/sites',
         body: {
           'name': name,
           if (island != null && island.isNotEmpty) 'island': island,
@@ -151,9 +219,7 @@ class SupervisorRepository {
     required double lng,
     required double radiusM,
   }) async {
-    final token = await _token();
-    await api.send('PATCH', '/api/sites/$siteId',
-        bearer: token,
+    await _send('PATCH', '/api/sites/$siteId',
         body: {
           if (name != null && name.isNotEmpty) 'name': name,
           if (island != null && island.isNotEmpty) 'island': island,
@@ -164,13 +230,9 @@ class SupervisorRepository {
         });
   }
 
-  /// Token de la session superviseur (envoi des scans de visite), ou null.
-  Future<String?> currentToken() => storage.read(key: _kToken);
-
   /// Rondes du jour d'un site. null si le site n'en attend pas, ou si le
   /// serveur n'a pas (encore) le module rondes.
   Future<SiteRoundsToday?> fetchRoundsToday(String siteId) async {
-    final token = await _token();
     final now = DateTime.now();
     final from = DateTime(now.year, now.month, now.day);
     final to = DateTime(now.year, now.month, now.day + 1);
@@ -180,17 +242,15 @@ class SupervisorRepository {
         'to': to.toUtc().toIso8601String(),
         'siteId': siteId,
       }),
-      token,
     ));
     return json == null ? null : SiteRoundsToday.fromJson(json);
   }
 
   /// Agents et sites du compte (onglet Agents).
   Future<AgentDirectory> fetchDirectory() async {
-    final token = await _token();
     final results = await Future.wait<List<dynamic>>([
-      _getList('/api/employees', token),
-      _getList('/api/sites', token),
+      _getList('/api/employees'),
+      _getList('/api/sites'),
     ]);
     final agents = parseList(results[0], SupEmployee.fromJson)
       ..sort((a, b) {
@@ -211,7 +271,6 @@ class SupervisorRepository {
   /// Vacations qui touchent la journée [day] (heure du téléphone), y compris
   /// une vacation de nuit commencée la veille. Triées par heure de début.
   Future<List<SupShift>> fetchShiftsOn(DateTime day) async {
-    final token = await _token();
     final start = DateTime(day.year, day.month, day.day);
     final end = DateTime(day.year, day.month, day.day + 1);
     final raw = await _getList(
@@ -219,7 +278,6 @@ class SupervisorRepository {
         'from': start.toUtc().toIso8601String(),
         'to': end.toUtc().toIso8601String(),
       }),
-      token,
     );
     final shifts = parseList(raw, SupShift.fromJson)
         .where((s) => s.status != 'cancelled')
@@ -230,10 +288,8 @@ class SupervisorRepository {
 
   /// Remplaçants possibles pour une vacation, du meilleur au moins bon.
   Future<List<ReplacementCandidate>> fetchReplacements(String shiftId) async {
-    final token = await _token();
     final json = await _getMap(
       _path('/api/scheduling/shifts/$shiftId/replacements', {'limit': '10'}),
-      token,
     );
     final raw = json['candidates'];
     return raw is List
@@ -262,11 +318,9 @@ class SupervisorRepository {
     required String role,
     String? replacesId,
   }) async {
-    final token = await _token();
-    final res = await api.send(
+    final res = await _send(
       'POST',
       '/api/scheduling/shifts/$shiftId/assign',
-      bearer: token,
       body: _assignBody(employeeId, role, replacesId, true),
     );
     return AssignCheck.fromJson(res.json);
@@ -280,11 +334,9 @@ class SupervisorRepository {
     required String role,
     String? replacesId,
   }) async {
-    final token = await _token();
-    final res = await api.send(
+    final res = await _send(
       'POST',
       '/api/scheduling/shifts/$shiftId/assign',
-      bearer: token,
       body: _assignBody(employeeId, role, replacesId, false),
     );
     return AssignCheck.fromJson(res.json);
@@ -292,19 +344,16 @@ class SupervisorRepository {
 
   /// Déclare absent l'agent d'une affectation : sa place se libère.
   Future<void> markAbsent(String assignmentId) async {
-    final token = await _token();
-    await api.send(
+    await _send(
       'PATCH',
       '/api/scheduling/assignments/$assignmentId',
-      bearer: token,
       body: {'status': 'absent'},
     );
   }
 
   Future<void> assignAgent(String employeeId, String? siteId) async {
-    final token = await _token();
-    await api.send('PATCH', '/api/employees/$employeeId',
-        bearer: token, body: {'siteId': siteId});
+    await _send('PATCH', '/api/employees/$employeeId',
+        body: {'siteId': siteId});
   }
 
   /// Crée un agent avec son PIN provisoire (administrateur ou superviseur).
@@ -314,8 +363,7 @@ class SupervisorRepository {
     required String pin,
     String? siteId,
   }) async {
-    final token = await _token();
-    await api.send('POST', '/api/employees', bearer: token, body: {
+    await _send('POST', '/api/employees', body: {
       'matricule': matricule,
       'fullName': fullName,
       'pin': pin,
@@ -325,23 +373,20 @@ class SupervisorRepository {
 
   /// État des postes à l'instant.
   Future<LiveData> fetchLive() async {
-    final token = await _token();
     final now = DateTime.now();
     final since = now.toUtc().subtract(punchWindow).toIso8601String();
     final range = shiftQueryRange(now);
 
     final results = await Future.wait<Object?>([
-      _getList('/api/sites', token),
-      _getList('/api/employees', token),
+      _getList('/api/sites'),
+      _getList('/api/employees'),
       _getList(
         _path('/api/attendance', {'from': since, 'limit': '$_punchLimit'}),
-        token,
       ),
       _optional(_getList(
         _path('/api/scheduling/shifts', {'from': range.from, 'to': range.to}),
-        token,
       )),
-      _optional(_getMap('/api/scheduling/rules', token)),
+      _optional(_getMap('/api/scheduling/rules')),
     ]);
 
     final shiftsRaw = results[3] as List<dynamic>?;
@@ -359,15 +404,13 @@ class SupervisorRepository {
   /// Pointages signalés des [days] derniers jours, du plus récent au plus
   /// ancien, avec les noms d'agent et de site.
   Future<List<SupAlert>> fetchAlerts({int days = 7}) async {
-    final token = await _token();
     final since =
         DateTime.now().toUtc().subtract(Duration(days: days)).toIso8601String();
     final results = await Future.wait<List<dynamic>>([
-      _getList('/api/sites', token),
-      _getList('/api/employees', token),
+      _getList('/api/sites'),
+      _getList('/api/employees'),
       _getList(
         _path('/api/attendance', {'from': since, 'limit': '$_punchLimit'}),
-        token,
       ),
     ]);
     final siteNames = {
