@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api_client.dart';
 import '../../core/brand.dart';
+import 'month_screen.dart';
 import 'supervisor_controller.dart';
 import 'supervisor_models.dart';
 
@@ -173,6 +174,17 @@ class _ShiftsScreenState extends ConsumerState<ShiftsScreen> {
     await _load();
   }
 
+  Future<void> _openPlan() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(builder: (_) => const PlanScreen()),
+    );
+    if (!mounted) return;
+    // Des sites ou des agents ont pu changer : tout est relu.
+    _sites = const {};
+    unawaited(ref.read(liveControllerProvider.notifier).refresh());
+    await _load();
+  }
+
   @override
   Widget build(BuildContext context) {
     final now = DateTime.now();
@@ -193,14 +205,13 @@ class _ShiftsScreenState extends ConsumerState<ShiftsScreen> {
       body = const _Message(
         icon: Icons.event_busy,
         title: 'Aucune vacation ce jour-là',
-        text: 'Le planning de cette journée n\'a pas encore été généré '
-            'sur le tableau de bord.',
+        text: 'Touchez « Planifier » pour préparer la semaine ou le mois.',
       );
     } else {
       body = RefreshIndicator(
         onRefresh: _load,
         child: ListView.builder(
-          padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 96),
           itemCount: _shifts.length,
           itemBuilder: (context, i) {
             final s = _shifts[i];
@@ -224,6 +235,12 @@ class _ShiftsScreenState extends ConsumerState<ShiftsScreen> {
             icon: const Icon(Icons.refresh),
           ),
         ],
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        heroTag: 'plan',
+        onPressed: _openPlan,
+        icon: const Icon(Icons.calendar_month),
+        label: const Text('Planifier'),
       ),
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,

@@ -212,6 +212,8 @@ class SupShift {
   const SupShift({
     required this.id,
     required this.siteId,
+    this.postId,
+    this.slotLabel,
     required this.postName,
     required this.startsAt,
     required this.endsAt,
@@ -222,6 +224,10 @@ class SupShift {
 
   final String id;
   final String siteId;
+  final String? postId;
+
+  /// Nom du créneau (« Jour », « Nuit »…), s'il en a un.
+  final String? slotLabel;
   final String postName;
   final DateTime startsAt;
   final DateTime endsAt;
@@ -243,6 +249,8 @@ class SupShift {
     return SupShift(
       id: id,
       siteId: siteId,
+      postId: _toStr(json['post_id']),
+      slotLabel: _toStr(json['slot_label']),
       postName: _toStr(json['post_name']) ?? 'Poste',
       startsAt: start,
       endsAt: end,
@@ -250,6 +258,193 @@ class SupShift {
       status: _toStr(json['status']) ?? 'open',
       assignments: raw is List ? parseList(raw, SupAssignment.fromJson) : const [],
     );
+  }
+}
+
+/// Créneau à couvrir sur un poste : horaire et nombre d'agents.
+class SupCoverage {
+  const SupCoverage({
+    required this.id,
+    this.label,
+    required this.startTime,
+    required this.endTime,
+    required this.agentsRequired,
+  });
+
+  final String id;
+  final String? label;
+
+  /// HH:mm
+  final String startTime;
+  final String endTime;
+  final int agentsRequired;
+
+  String get name {
+    final l = label?.trim() ?? '';
+    return l.isNotEmpty ? l : '$startTime – $endTime';
+  }
+
+  static SupCoverage? fromJson(Map<String, dynamic> json) {
+    final id = _toStr(json['id']);
+    final start = _toStr(json['start_time']);
+    final end = _toStr(json['end_time']);
+    if (id == null || start == null || end == null) return null;
+    if (start.length < 5 || end.length < 5) return null;
+    return SupCoverage(
+      id: id,
+      label: _toStr(json['label']),
+      startTime: start.substring(0, 5),
+      endTime: end.substring(0, 5),
+      agentsRequired: _toInt(json['agents_required'], 1),
+    );
+  }
+}
+
+/// Poste d'un site, avec ses créneaux.
+class SupPost {
+  const SupPost({
+    required this.id,
+    required this.siteId,
+    required this.name,
+    required this.siteName,
+    this.active = true,
+    this.coverage = const [],
+  });
+
+  final String id;
+  final String siteId;
+  final String name;
+  final String siteName;
+  final bool active;
+  final List<SupCoverage> coverage;
+
+  static SupPost? fromJson(Map<String, dynamic> json) {
+    final id = _toStr(json['id']);
+    final siteId = _toStr(json['site_id']);
+    if (id == null || siteId == null) return null;
+    final raw = json['coverage'];
+    return SupPost(
+      id: id,
+      siteId: siteId,
+      name: _toStr(json['name']) ?? 'Poste',
+      siteName: _toStr(json['site_name']) ?? 'Site',
+      active: json['active'] != false,
+      coverage: raw is List ? parseList(raw, SupCoverage.fromJson) : const [],
+    );
+  }
+}
+
+/// Équipe et rythme enregistrés sur un poste.
+class SupRotation {
+  const SupRotation({
+    required this.id,
+    required this.postId,
+    required this.cycleDays,
+    required this.pattern,
+  });
+
+  final String id;
+  final String postId;
+  final int cycleDays;
+
+  /// Pour chaque jour du cycle : créneau -> agents.
+  final List<Map<String, List<String>>> pattern;
+
+  static SupRotation? fromJson(Map<String, dynamic> json) {
+    final id = _toStr(json['id']);
+    final postId = _toStr(json['post_id']);
+    final raw = json['pattern'];
+    if (id == null || postId == null || raw is! List) return null;
+    return SupRotation(
+      id: id,
+      postId: postId,
+      cycleDays: _toInt(json['cycle_days'], raw.length),
+      pattern: [
+        for (final day in raw)
+          {
+            if (day is Map)
+              for (final e in day.entries)
+                if (e.value is List)
+                  '${e.key}': [for (final id in e.value as List) '$id'],
+          },
+      ],
+    );
+  }
+}
+
+/// Période de planning (semaine ou mois) : brouillon ou publiée.
+class SupPeriod {
+  const SupPeriod({
+    required this.id,
+    required this.start,
+    required this.end,
+    required this.published,
+  });
+
+  final String id;
+
+  /// AAAA-MM-JJ
+  final String start;
+  final String end;
+  final bool published;
+
+  static SupPeriod? fromJson(Map<String, dynamic> json) {
+    final id = _toStr(json['id']);
+    final start = _toStr(json['period_start']);
+    final end = _toStr(json['period_end']);
+    if (id == null || start == null || end == null) return null;
+    return SupPeriod(
+      id: id,
+      start: start,
+      end: end,
+      published: json['published_at'] != null,
+    );
+  }
+}
+
+/// Résultat du placement d'une équipe sur une période.
+class RotationOutcome {
+  const RotationOutcome({
+    this.assigned = 0,
+    this.full = 0,
+    this.refusals = const [],
+  });
+
+  final int assigned;
+
+  /// Places déjà prises par d'autres agents.
+  final int full;
+
+  /// Affectations refusées par les règles (repos, chevauchement…).
+  final List<String> refusals;
+
+  RotationOutcome operator +(RotationOutcome o) => RotationOutcome(
+        assigned: assigned + o.assigned,
+        full: full + o.full,
+        refusals: [...refusals, ...o.refusals],
+      );
+
+  static RotationOutcome fromJson(Map<String, dynamic> json) {
+    final blocked = json['blocked'];
+    return RotationOutcome(
+      assigned: _toInt(json['assigned'], 0),
+      full: _toInt(json['full'], 0),
+      refusals: [
+        if (blocked is List)
+          for (final b in blocked)
+            if (b is Map<String, dynamic>) _refusal(b),
+      ],
+    );
+  }
+
+  static String _refusal(Map<String, dynamic> b) {
+    final date = _toStr(b['date']) ?? '';
+    final day = date.length >= 10
+        ? '${date.substring(8, 10)}/${date.substring(5, 7)}'
+        : date;
+    final reasons = _violations(b['violations']).map((v) => v.message);
+    return '$day · ${_toStr(b['full_name']) ?? 'Agent'} : '
+        '${reasons.isEmpty ? 'refusé par les règles' : reasons.join(', ')}';
   }
 }
 

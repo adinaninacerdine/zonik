@@ -205,3 +205,11 @@ DÉFINITIFS et non versionnés : sauvegarde externe obligatoire.
   Aussi en 1.8.4, première connexion : « Code entreprise » vide au départ (plus
   « demo »), code et matricule acceptés en majuscules ou minuscules, et l'écran
   « Choisissez votre PIN » accepte un PIN reçu de 4 à 8 chiffres.
+- 1.8.5 : planifier depuis le téléphone, à la semaine ou au mois (choix retenu).
+  features/supervisor/month_screen.dart (écran PlanScreen, bouton « Planifier » de
+  l'écran Vacations) et rotation_plan.dart (calculs purs, testés dans
+  test/rotation_plan_test.dart). Horaires d'un site, équipe et rythme, préparation,
+  publication réservée à l'administrateur. Mêmes routes que le tableau de bord ;
+  les équipes ne se placent d'office que sur les jours NON publiés, et publier un
+  mois dont une semaine l'est déjà ne publie que le reste (deux périodes ne
+  peuvent pas se chevaucher : 409).

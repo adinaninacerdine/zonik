@@ -146,8 +146,10 @@ class SupervisorRepository {
     String method,
     String path, {
     Map<String, dynamic>? body,
+    Duration timeout = ApiClient.defaultTimeout,
   }) =>
-      withToken((token) => api.send(method, path, body: body, bearer: token));
+      withToken((token) => api.send(method, path,
+          body: body, bearer: token, timeout: timeout));
 
   /// Dernier e-mail utilisé, pour pré-remplir la connexion.
   Future<String?> lastEmail() => storage.read(key: _kEmail);
@@ -284,6 +286,152 @@ class SupervisorRepository {
         .toList()
       ..sort((a, b) => a.startsAt.compareTo(b.startsAt));
     return shifts;
+  }
+
+  // ---------------------------------------------------------------------
+  // Planning à la semaine ou au mois
+  // ---------------------------------------------------------------------
+
+  /// Préparer un mois écrit des centaines de lignes : on laisse le temps.
+  static const _longCall = Duration(seconds: 90);
+
+  /// Vacations qui commencent du jour [from] au jour [last] compris.
+  /// [siteId] : un seul site.
+  Future<List<SupShift>> fetchShiftsBetween(
+    DateTime from,
+    DateTime last, {
+    String? siteId,
+  }) async {
+    final start = DateTime(from.year, from.month, from.day);
+    final end = DateTime(last.year, last.month, last.day + 1);
+    final res = await _send(
+      'GET',
+      _path('/api/scheduling/shifts', {
+        'from': start.toUtc().toIso8601String(),
+        'to': end.toUtc().toIso8601String(),
+        if (siteId != null) 'siteId': siteId,
+      }),
+      timeout: _longCall,
+    );
+    final raw = res.body;
+    return parseList(raw is List ? raw : const [], SupShift.fromJson)
+        .where((s) => s.status != 'cancelled' && !s.startsAt.isBefore(start))
+        .toList()
+      ..sort((a, b) => a.startsAt.compareTo(b.startsAt));
+  }
+
+  Future<List<SupPost>> fetchPosts() async =>
+      parseList(await _getList('/api/scheduling/posts'), SupPost.fromJson)
+          .where((p) => p.active)
+          .toList();
+
+  Future<List<SupRotation>> fetchRotations() async => parseList(
+      await _getList('/api/scheduling/rotations'), SupRotation.fromJson);
+
+  Future<List<SupPeriod>> fetchPeriods() async =>
+      parseList(await _getList('/api/scheduling/periods'), SupPeriod.fromJson);
+
+  /// Crée un poste sur un site.
+  Future<String> createPost(String siteId, String name) async {
+    final res = await _send('POST', '/api/scheduling/posts',
+        body: {'siteId': siteId, 'name': name});
+    final id = res.json['id']?.toString();
+    if (id == null) {
+      throw ApiException(null, 'Réponse du serveur invalide (poste absent).');
+    }
+    return id;
+  }
+
+  /// Ajoute un créneau à couvrir tous les jours, à partir de [validFrom].
+  Future<void> addCoverage(
+    String postId, {
+    required String label,
+    required String startTime,
+    required String endTime,
+    required int agentsRequired,
+    required String validFrom,
+  }) async {
+    await _send('POST', '/api/scheduling/posts/$postId/coverage', body: {
+      'label': label,
+      'startTime': startTime,
+      'endTime': endTime,
+      'agentsRequired': agentsRequired,
+      'validFrom': validFrom,
+    });
+  }
+
+  /// Crée les vacations manquantes de la période (dates AAAA-MM-JJ). Celles
+  /// qui existent ne changent pas. Rend le nombre de vacations créées.
+  Future<int> generateShifts(String from, String to) async {
+    final res = await _send('POST', '/api/scheduling/shifts/generate',
+        body: {'from': from, 'to': to}, timeout: _longCall);
+    final n = res.json['created'];
+    return n is num ? n.toInt() : 0;
+  }
+
+  /// Enregistre l'équipe et le rythme d'un poste (remplace les précédents).
+  /// Rend l'identifiant à passer à [applyRotation].
+  Future<String> saveRotation({
+    required String postId,
+    required String name,
+    required String anchorDate,
+    required List<Map<String, List<String>>> pattern,
+  }) async {
+    final res = await _send('POST', '/api/scheduling/rotations', body: {
+      'postId': postId,
+      'name': name,
+      'anchorDate': anchorDate,
+      'cycleDays': pattern.length,
+      'pattern': pattern,
+    });
+    final id = res.json['id']?.toString();
+    if (id == null) {
+      throw ApiException(null, 'Réponse du serveur invalide (équipe absente).');
+    }
+    return id;
+  }
+
+  /// Place l'équipe sur la période. Relancer ne crée pas de doublon.
+  Future<RotationOutcome> applyRotation(
+    String rotationId,
+    String from,
+    String to,
+  ) async {
+    final res = await _send(
+        'POST', '/api/scheduling/rotations/$rotationId/apply',
+        body: {'from': from, 'to': to}, timeout: _longCall);
+    return RotationOutcome.fromJson(res.json);
+  }
+
+  Future<void> cancelAssignments(List<String> ids) async {
+    if (ids.isEmpty) return;
+    await _send('POST', '/api/scheduling/assignments/cancel',
+        body: {'ids': ids}, timeout: _longCall);
+  }
+
+  static const _kPlanUnit = 'supPlanUnit';
+
+  /// Dernier choix « semaine » ou « mois » de ce téléphone.
+  Future<String?> lastPlanUnit() => storage.read(key: _kPlanUnit);
+  Future<void> rememberPlanUnit(String unit) =>
+      storage.write(key: _kPlanUnit, value: unit);
+
+  /// Publie une période (administrateur). [periodId] null : elle est créée.
+  Future<void> publishPeriod({
+    String? periodId,
+    required String from,
+    required String to,
+  }) async {
+    var id = periodId;
+    if (id == null) {
+      final res = await _send('POST', '/api/scheduling/periods',
+          body: {'from': from, 'to': to});
+      id = res.json['id']?.toString();
+    }
+    if (id == null) {
+      throw ApiException(null, 'Réponse du serveur invalide (période absente).');
+    }
+    await _send('POST', '/api/scheduling/periods/$id/publish', body: const {});
   }
 
   /// Remplaçants possibles pour une vacation, du meilleur au moins bon.
