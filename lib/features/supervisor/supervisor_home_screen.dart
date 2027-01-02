@@ -9,6 +9,7 @@ import 'package:latlong2/latlong.dart';
 import '../../core/api_client.dart';
 import '../../core/app_version.dart';
 import '../../core/brand.dart';
+import '../kiosk/kiosk_controller.dart';
 import '../rounds/qr_scan_screen.dart';
 import '../rounds/round_models.dart';
 import '../rounds/round_providers.dart';
@@ -196,8 +197,56 @@ class _SupervisorHomeScreenState extends ConsumerState<SupervisorHomeScreen> {
                 _assignAgents(site.site);
               }
             : null,
+        onSitePhone: _canConfigure
+            ? () {
+                Navigator.of(sheetContext).pop();
+                _makeSitePhone(site.site);
+              }
+            : null,
       ),
     );
+  }
+
+  /// Ce téléphone devient celui du site : partagé par les agents, sans code.
+  Future<void> _makeSitePhone(SupSite site) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Téléphone partagé du site'),
+        content: Text(
+          'Tous les agents de « ${site.name} » pointeront sur CE téléphone en '
+          'montrant leur visage, même sans réseau.\n\n'
+          'Vous serez déconnecté de l\'appareil. Ne le faites pas sur votre '
+          'téléphone personnel.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Annuler'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Activer'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.showSnackBar(
+        const SnackBar(content: Text('Activation du téléphone…')));
+    try {
+      await ref.read(kioskControllerProvider.notifier).activate(site.id);
+      messenger.hideCurrentSnackBar();
+    } on ApiException catch (e) {
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(e.message)));
+    } catch (e) {
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text('Activation impossible : $e')));
+    }
   }
 
   /// Rattacher des agents à un site (administrateur ou superviseur).
@@ -804,6 +853,7 @@ class _SiteDetailSheet extends StatelessWidget {
     required this.planning,
     this.onPlace,
     this.onAssign,
+    this.onSitePhone,
   });
 
   final SiteLive site;
@@ -814,6 +864,9 @@ class _SiteDetailSheet extends StatelessWidget {
 
   /// Rattacher des agents à ce site (administrateur ou superviseur), sinon null.
   final VoidCallback? onAssign;
+
+  /// Faire de cet appareil le téléphone partagé du site, sinon null.
+  final VoidCallback? onSitePhone;
 
   @override
   Widget build(BuildContext context) {
@@ -981,6 +1034,14 @@ class _SiteDetailSheet extends StatelessWidget {
               onPressed: onAssign,
               icon: const Icon(Icons.person_add_alt_1),
               label: const Text('Rattacher des agents'),
+            ),
+          ],
+          if (onSitePhone != null) ...[
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: onSitePhone,
+              icon: const Icon(Icons.phonelink_ring_outlined),
+              label: const Text('Utiliser ce téléphone pour le site'),
             ),
           ],
         ],

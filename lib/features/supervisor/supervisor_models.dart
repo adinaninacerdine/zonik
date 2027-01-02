@@ -137,11 +137,15 @@ class SupPunch {
     this.faceMatch,
     this.livenessOk,
     this.distanceM,
+    this.anomalies = const [],
   });
 
   final String id;
   final String employeeId;
   final String? siteId;
+
+  /// Ce que le serveur a relevé (identity_unverified, no_position…).
+  final List<String> anomalies;
 
   /// « in » ou « out ».
   final String type;
@@ -168,6 +172,9 @@ class SupPunch {
       faceMatch: json['face_match'] is bool ? json['face_match'] as bool : null,
       livenessOk: json['liveness_ok'] is bool ? json['liveness_ok'] as bool : null,
       distanceM: _toDouble(json['distance_m']),
+      anomalies: json['anomalies'] is List
+          ? [for (final a in json['anomalies'] as List) a.toString()]
+          : const [],
     );
   }
 }
@@ -636,6 +643,10 @@ class SupAlert {
     }
     if (punch.faceMatch == false) out.add('Visage non reconnu');
     if (punch.livenessOk == false) out.add('Preuve de vie non validée');
+    if (punch.anomalies.contains('identity_unverified')) {
+      out.add('Nom choisi dans la liste, visage non vérifié');
+    }
+    if (punch.anomalies.contains('no_position')) out.add('Sans position GPS');
     // Le serveur signale aussi des cas qu'il ne détaille pas dans le pointage.
     if (out.isEmpty) out.add('Signalé par le serveur — détail sur le tableau de bord');
     return out;

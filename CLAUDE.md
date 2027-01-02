@@ -213,3 +213,22 @@ DÉFINITIFS et non versionnés : sauvegarde externe obligatoire.
   les équipes ne se placent d'office que sur les jours NON publiés, et publier un
   mois dont une semaine l'est déjà ne publie que le reste (deux périodes ne
   peuvent pas se chevaucher : 409).
+- 1.9.0 : téléphone de site (features/kiosk/), un seul appareil partagé par tous
+  les agents d'un site, sans compte ni code. Activé une fois par le superviseur
+  (Sites → le site → « Utiliser ce téléphone pour le site », POST
+  /api/site-devices), ce qui ferme sa session ; l'appareil a son propre jeton
+  (routes /api/device seulement, coupé depuis le tableau de bord). main.dart :
+  s'il est actif, KioskHomeScreen passe avant tout le reste.
+  kiosk_models.dart = calculs purs (reconnaissance parmi les agents du site,
+  arrivée ou départ, recherche), testés dans test/kiosk_test.dart. Seuils : 0,60 et
+  0,06 d'écart avec le deuxième pour désigner quelqu'un, 0,55 quand l'agent a
+  lui-même touché son nom. Dans le doute le téléphone demande, il ne devine pas.
+  Pas reconnu : l'agent touche son nom, le pointage est gardé et signalé
+  (identity_unverified), et il peut enregistrer son visage (validé au bureau).
+  File d'envoi et visages en attente : tables kiosk_* créées en SQL direct dans
+  AppDatabase (pas de codegen). Liste des agents et visages dans le stockage
+  chiffré. GET /api/device/context?v=… ne renvoie presque rien si rien n'a changé.
+  LivenessScreen a un mode identify ; RoundScreen prend un `author` (ronde d'un
+  agent sur le téléphone partagé, refermée après 20 min d'inactivité).
+  RÈGLE : rien pour l'agent ne dépend d'une connexion permanente. Pas de suivi en
+  continu, pas de détection d'immobilité. Quatre gestes au plus sur son écran.

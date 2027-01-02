@@ -38,6 +38,14 @@ class RoundRepository {
   final ApiClient api;
   final _uuid = const Uuid();
 
+  /// Points de contrôle reçus par une autre voie (téléphone de site : ils
+  /// arrivent avec la liste des agents).
+  Future<void> storeContext(String scope, Map<String, dynamic> json) =>
+      db.setMeta(
+        '$_kContextPrefix$scope',
+        jsonEncode({...json, '_fetchedAt': DateTime.now().toIso8601String()}),
+      );
+
   Future<RoundsContext?> cachedContext(String scope) async {
     final raw = await db.getMeta('$_kContextPrefix$scope');
     if (raw == null) return null;
@@ -144,9 +152,14 @@ class RoundRepository {
   /// Envoie les scans en attente de [actor]. Ne lève pas d'exception pour une
   /// panne réseau ou serveur : le bilan porte le message, les scans restent
   /// en attente. Une session refusée (401/403) remonte à l'appelant.
+  ///
+  /// Téléphone de site : [path] et [extra] désignent la route de l'appareil et
+  /// l'agent qui fait la ronde.
   Future<RoundSyncReport> sync({
     required String actor,
     required String token,
+    String path = '/api/rounds/scans/sync',
+    Map<String, dynamic> extra = const {},
   }) async {
     var sent = 0;
     var rejected = 0;
@@ -162,8 +175,11 @@ class RoundRepository {
       try {
         final res = await api.send(
           'POST',
-          '/api/rounds/scans/sync',
-          body: {'scans': [for (final row in batch) _toJson(row, clock)]},
+          path,
+          body: {
+            ...extra,
+            'scans': [for (final row in batch) _toJson(row, clock)],
+          },
           bearer: token,
           timeout: const Duration(seconds: 30),
         );

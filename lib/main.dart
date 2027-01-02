@@ -8,6 +8,8 @@ import 'features/attendance/home_screen.dart';
 import 'features/auth/auth_controller.dart';
 import 'features/auth/change_pin_screen.dart';
 import 'features/auth/login_screen.dart';
+import 'features/kiosk/kiosk_controller.dart';
+import 'features/kiosk/kiosk_home_screen.dart';
 import 'features/supervisor/supervisor_controller.dart';
 import 'features/supervisor/supervisor_home_screen.dart';
 
@@ -37,11 +39,19 @@ class ZonikApp extends StatelessWidget {
 /// Aiguillage : pas de session -> login ; PIN d'amorçage -> changement
 /// obligatoire ; sinon -> accueil (enrôlement du visage puis pointage).
 /// Superviseur connecté (et aucun agent) -> espace superviseur.
+/// Téléphone de site (partagé par les agents) -> accueil du site, avant tout :
+/// personne ne s'y connecte.
 class _Root extends ConsumerWidget {
   const _Root();
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final kiosk = ref.watch(kioskControllerProvider);
+    if (kiosk.value != null) return const KioskHomeScreen();
+    // Une lecture en erreur ne bloque pas : téléphone ordinaire.
+    if (kiosk.isLoading && !kiosk.hasValue) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
     final auth = ref.watch(authControllerProvider);
     // Pendant un changement de PIN qui échoue, on garde l'écran de PIN.
     final session = auth.value;

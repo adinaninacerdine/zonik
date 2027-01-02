@@ -18,14 +18,44 @@ final _dayHm = DateFormat('dd/MM HH:mm');
 /// Ronde de l'agent : il scanne les QR codes des points de contrôle du site.
 /// Chaque scan est écrit sur le téléphone tout de suite, puis envoyé dès que
 /// le réseau le permet.
+///
+/// Sur un téléphone de site, [author] dit quel agent fait la ronde : personne
+/// n'est connecté sur l'appareil.
 class RoundScreen extends ConsumerStatefulWidget {
-  const RoundScreen({super.key});
+  const RoundScreen({super.key, this.author});
+
+  final RoundAuthor? author;
 
   @override
   ConsumerState<RoundScreen> createState() => _RoundScreenState();
 }
 
+/// Agent qui fait la ronde avec le téléphone partagé du site.
+class RoundAuthor {
+  const RoundAuthor({
+    required this.name,
+    required this.actor,
+    required this.scope,
+    required this.send,
+  });
+
+  final String name;
+
+  /// Auteur des scans et cache des points de contrôle (voir RoundRepository).
+  final String actor;
+  final String scope;
+
+  /// Envoie ce qui attend ; rend un message à afficher, ou null si tout va bien.
+  final Future<String?> Function() send;
+}
+
+/// Téléphone de site oublié sur l'écran d'une ronde : il se referme seul, pour
+/// que le suivant ne scanne pas au nom du précédent.
+const _idleClose = Duration(minutes: 20);
+
 class _RoundScreenState extends ConsumerState<RoundScreen> {
+  DateTime _lastActivity = DateTime.now();
+
   RoundsContext? _context;
   List<LocalScan> _scans = const [];
   String? _siteId;
@@ -39,7 +69,15 @@ class _RoundScreenState extends ConsumerState<RoundScreen> {
     super.initState();
     // L'état de la ronde dépend de l'heure : on le rafraîchit sans action.
     _ticker = Timer.periodic(const Duration(seconds: 30), (_) {
-      if (mounted) setState(() {});
+      if (!mounted) return;
+      if (widget.author != null &&
+          !_working &&
+          (ModalRoute.of(context)?.isCurrent ?? false) &&
+          DateTime.now().difference(_lastActivity) > _idleClose) {
+        Navigator.of(context).maybePop();
+        return;
+      }
+      setState(() {});
     });
     Future.microtask(() => _load(network: true));
   }
@@ -53,14 +91,17 @@ class _RoundScreenState extends ConsumerState<RoundScreen> {
   /// Relit le cache et les scans locaux ; avec [network], tente aussi de
   /// télécharger les points de contrôle et d'envoyer les scans en attente.
   Future<void> _load({required bool network}) async {
-    final session = await ref.read(authRepositoryProvider).currentSyncSession();
-    if (session == null) {
+    final author = widget.author;
+    final session = author != null
+        ? null
+        : await ref.read(authRepositoryProvider).currentSyncSession();
+    if (author == null && session == null) {
       if (mounted) setState(() => _loading = false);
       return;
     }
     final rounds = ref.read(roundRepositoryProvider);
-    final actor = agentActor(session.owner);
-    final scope = session.owner.tenantSlug;
+    final actor = author?.actor ?? agentActor(session!.owner);
+    final scope = author?.scope ?? session!.owner.tenantSlug;
 
     Future<void> readLocal() async {
       final cached = await rounds.cachedContext(scope);
@@ -77,15 +118,24 @@ class _RoundScreenState extends ConsumerState<RoundScreen> {
     await readLocal();
     if (!network) return;
 
+    if (author != null) {
+      final notice = await author.send();
+      if (!mounted) return;
+      setState(() => _notice = notice);
+      await readLocal();
+      return;
+    }
+
+    final token = session!.token;
     String? notice;
     try {
-      await rounds.refreshContext(scope: scope, token: session.token);
+      await rounds.refreshContext(scope: scope, token: token);
     } on ApiException catch (e) {
       // Hors ligne : on travaille avec les points déjà connus du téléphone.
       if (e.isNetwork) notice = 'Hors ligne : points de contrôle du dernier téléchargement.';
     }
     try {
-      final report = await rounds.sync(actor: actor, token: session.token);
+      final report = await rounds.sync(actor: actor, token: token);
       if (report.error != null && report.pending > 0) {
         notice = '${report.pending} scan(s) en attente d\'envoi (${report.error}).';
       }
@@ -105,7 +155,9 @@ class _RoundScreenState extends ConsumerState<RoundScreen> {
     for (final scan in scans) {
       if (known.site(scan.siteId) != null) return scan.siteId;
     }
-    final shifts = ref.read(todayShiftsProvider).value ?? const [];
+    final shifts = widget.author != null
+        ? const []
+        : ref.read(todayShiftsProvider).value ?? const [];
     for (final shift in shifts) {
       if (known.site(shift.siteId) != null) return shift.siteId;
     }
@@ -114,8 +166,14 @@ class _RoundScreenState extends ConsumerState<RoundScreen> {
 
   Future<void> _scan() async {
     if (_working) return;
-    final session = await ref.read(authRepositoryProvider).currentSyncSession();
-    if (session == null || !mounted) return;
+    _lastActivity = DateTime.now();
+    var actor = widget.author?.actor;
+    if (actor == null) {
+      final session = await ref.read(authRepositoryProvider).currentSyncSession();
+      if (session == null) return;
+      actor = agentActor(session.owner);
+    }
+    if (!mounted) return;
     final messenger = ScaffoldMessenger.of(context);
 
     final raw = await Navigator.of(context).push<String>(
@@ -130,7 +188,7 @@ class _RoundScreenState extends ConsumerState<RoundScreen> {
       final match = _context?.match(code);
       final position = await rounds.bestEffortPosition();
       await rounds.record(
-        actor: agentActor(session.owner),
+        actor: actor,
         code: code,
         match: match,
         position: position,
@@ -159,6 +217,7 @@ class _RoundScreenState extends ConsumerState<RoundScreen> {
     } catch (e) {
       messenger.showSnackBar(SnackBar(content: Text('Scan non enregistré : $e')));
     } finally {
+      _lastActivity = DateTime.now();
       if (mounted) setState(() => _working = false);
     }
     await _load(network: true);
@@ -172,7 +231,9 @@ class _RoundScreenState extends ConsumerState<RoundScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Ronde'),
+        title: Text(widget.author == null
+            ? 'Ronde'
+            : 'Ronde de ${widget.author!.name}'),
         actions: [
           if (roundsContext != null && roundsContext.sites.length > 1)
             PopupMenuButton<String>(
@@ -243,7 +304,8 @@ class _RoundScreenState extends ConsumerState<RoundScreen> {
                   else
                     _SiteRoundCard(site: site, scans: _scans, now: DateTime.now()),
                   const SizedBox(height: 20),
-                  Text('Mes scans (24 h)', style: Theme.of(context).textTheme.titleMedium),
+                  Text(widget.author == null ? 'Mes scans (24 h)' : 'Ses scans (24 h)',
+                      style: Theme.of(context).textTheme.titleMedium),
                   const SizedBox(height: 4),
                   if (_scans.isEmpty)
                     Padding(

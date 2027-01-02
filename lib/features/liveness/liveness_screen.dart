@@ -21,6 +21,10 @@ enum LivenessMode {
 
   /// Enrôlement : clignement + capture de l'empreinte de référence.
   enroll,
+
+  /// Téléphone de site : clignement + capture. C'est l'appelant qui cherche à
+  /// qui est ce visage, parmi les agents du site.
+  identify,
 }
 
 /// Résultat de la vérification de présence.
@@ -31,7 +35,11 @@ class LivenessResult {
     this.faceScore,
     this.faceMatch,
     this.photoJpeg,
+    this.samples = const [],
   });
+
+  /// Empreintes capturées (mode identify uniquement).
+  final List<Float32List> samples;
 
   /// Clignement validé par un visage vivant.
   final bool alive;
@@ -59,7 +67,16 @@ class LivenessResult {
 /// attend la position, puis passe la main à [PunchPreview.onVerified], qui
 /// enregistre le pointage et remplace cet écran par le résultat.
 class LivenessScreen extends ConsumerStatefulWidget {
-  const LivenessScreen({super.key, this.mode = LivenessMode.verify, this.punch});
+  const LivenessScreen({
+    super.key,
+    this.mode = LivenessMode.verify,
+    this.punch,
+    this.enough,
+  });
+
+  /// Mode identify : vrai dès que les images prises suffisent (visage reconnu
+  /// sans aucun doute). Évite d'attendre les trois captures.
+  final bool Function(List<Float32List> samples)? enough;
 
   final LivenessMode mode;
   final PunchPreview? punch;
@@ -120,7 +137,7 @@ class _LivenessScreenState extends ConsumerState<LivenessScreen>
 
   /// Frames d'empreinte à capturer après le clignement (moyennées à
   /// l'enrôlement ; meilleur score retenu à la vérification).
-  int get _targetSamples => widget.mode == LivenessMode.enroll ? 3 : 2;
+  int get _targetSamples => widget.mode == LivenessMode.verify ? 2 : 3;
 
   static const _orientations = {
     DeviceOrientation.portraitUp: 0,
@@ -371,9 +388,20 @@ class _LivenessScreenState extends ConsumerState<LivenessScreen>
       debugPrint('face: échantillon raté ($e)');
       return; // on retentera sur la frame suivante
     }
-    if (_samples.length < _targetSamples) return;
+    final enough = widget.mode == LivenessMode.identify &&
+        (widget.enough?.call(List.unmodifiable(_samples)) ?? false);
+    if (!enough && _samples.length < _targetSamples) return;
+    if (!mounted) return;
 
     setState(() => _step = _Step.done);
+    if (widget.mode == LivenessMode.identify) {
+      await _finish(LivenessResult(
+        alive: true,
+        samples: List.of(_samples),
+        photoJpeg: _witness,
+      ));
+      return;
+    }
     if (widget.mode == LivenessMode.enroll) {
       await _finish(LivenessResult(
         alive: true,
@@ -613,7 +641,9 @@ class _LivenessScreenState extends ConsumerState<LivenessScreen>
     final title = punch?.title ??
         (widget.mode == LivenessMode.enroll
             ? 'Enregistrement du visage'
-            : 'Vérification de présence');
+            : widget.mode == LivenessMode.identify
+                ? 'Montrez votre visage'
+                : 'Vérification de présence');
     return Scaffold(
       backgroundColor: Brand.ink,
       appBar: AppBar(
@@ -668,6 +698,15 @@ class _LivenessScreenState extends ConsumerState<LivenessScreen>
             ),
           ),
           const SizedBox(height: 8),
+          // Caméra en panne, nuit noire : l'agent doit quand même pouvoir
+          // pointer. Son nom suffit, le pointage sera signalé.
+          if (widget.mode == LivenessMode.identify)
+            TextButton(
+              onPressed: () => Navigator.of(context)
+                  .pop(const LivenessResult(alive: false)),
+              style: TextButton.styleFrom(foregroundColor: Brand.lime),
+              child: const Text('Choisir mon nom'),
+            ),
           TextButton(
             onPressed: () => Navigator.of(context).maybePop(),
             style: TextButton.styleFrom(foregroundColor: const Color(0xFFB0BBD4)),

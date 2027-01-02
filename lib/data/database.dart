@@ -532,4 +532,157 @@ class AppDatabase extends _$AppDatabase {
       [beforeMs],
     );
   }
+
+  /// Auteurs (commençant par [prefix]) qui ont des scans à envoyer.
+  Future<List<String>> pendingRoundActors(String prefix) async {
+    await _ensureRoundTables();
+    final rows = await customSelect(
+      "SELECT DISTINCT actor FROM round_scan_queue "
+      "WHERE status = 'pending' AND substr(actor, 1, ?) = ?",
+      variables: [Variable.withInt(prefix.length), Variable.withString(prefix)],
+    ).get();
+    return [for (final r in rows) r.data['actor'] as String];
+  }
+
+  // ---------------------------------------------------------------------------
+  // Téléphone de site (features/kiosk) : pointages de plusieurs agents faits
+  // sur un même appareil, et visages à envoyer au bureau.
+  //
+  // À part de la table des pointages personnels : ici l'auteur est un
+  // identifiant d'agent, sans session ni token. Mêmes tables « à la demande »
+  // que les rondes : pas de génération de code ni de nouvelle version du schéma.
+  // ---------------------------------------------------------------------------
+  bool _kioskTablesReady = false;
+
+  Future<void> _ensureKioskTables() async {
+    if (_kioskTablesReady) return;
+    await customStatement('''
+      CREATE TABLE IF NOT EXISTS kiosk_punch_queue (
+        client_uuid TEXT PRIMARY KEY,
+        tenant_slug TEXT NOT NULL,
+        employee_id TEXT NOT NULL,
+        agent_name TEXT NOT NULL,
+        type TEXT NOT NULL,
+        identity TEXT NOT NULL,
+        punched_at INTEGER NOT NULL,
+        lat REAL,
+        lng REAL,
+        accuracy REAL,
+        fix_at INTEGER,
+        is_mocked INTEGER,
+        elapsed_ms INTEGER,
+        boot_count INTEGER,
+        clock_offset_ms INTEGER,
+        face_score REAL,
+        face_match INTEGER,
+        photo BLOB,
+        status TEXT NOT NULL DEFAULT 'pending',
+        reason TEXT,
+        attempts INTEGER NOT NULL DEFAULT 0
+      )''');
+    await customStatement('''
+      CREATE TABLE IF NOT EXISTS kiosk_face_queue (
+        employee_id TEXT PRIMARY KEY,
+        tenant_slug TEXT NOT NULL,
+        embedding BLOB NOT NULL,
+        photo BLOB NOT NULL,
+        created_at INTEGER NOT NULL
+      )''');
+    _kioskTablesReady = true;
+  }
+
+  Future<void> _insertRow(String table, Map<String, Object?> row,
+      {String mode = 'IGNORE'}) {
+    final cols = row.keys.toList();
+    return customStatement(
+      'INSERT OR $mode INTO $table (${cols.join(', ')}) '
+      'VALUES (${List.filled(cols.length, '?').join(', ')})',
+      [for (final c in cols) row[c]],
+    );
+  }
+
+  Future<void> insertKioskPunch(Map<String, Object?> row) async {
+    await _ensureKioskTables();
+    await _insertRow('kiosk_punch_queue', row);
+  }
+
+  /// Pointages à envoyer, du plus ancien au plus récent.
+  Future<List<Map<String, Object?>>> pendingKioskPunches(String tenantSlug,
+      {int limit = 10}) async {
+    await _ensureKioskTables();
+    final rows = await customSelect(
+      "SELECT * FROM kiosk_punch_queue WHERE status = 'pending' "
+      'AND tenant_slug = ? ORDER BY punched_at LIMIT ?',
+      variables: [Variable.withString(tenantSlug), Variable.withInt(limit)],
+    ).get();
+    return [for (final r in rows) Map<String, Object?>.from(r.data)];
+  }
+
+  Future<int> pendingKioskCount(String tenantSlug) async {
+    await _ensureKioskTables();
+    final row = await customSelect(
+      'SELECT (SELECT count(*) FROM kiosk_punch_queue '
+      "WHERE status = 'pending' AND tenant_slug = ?) + "
+      '(SELECT count(*) FROM kiosk_face_queue WHERE tenant_slug = ?) AS n',
+      variables: [
+        Variable.withString(tenantSlug),
+        Variable.withString(tenantSlug),
+      ],
+    ).getSingle();
+    return (row.data['n'] as num?)?.toInt() ?? 0;
+  }
+
+  /// Derniers pointages faits sur ce téléphone (sans les photos).
+  Future<List<Map<String, Object?>>> recentKioskPunches(
+      String tenantSlug, int sinceMs) async {
+    await _ensureKioskTables();
+    final rows = await customSelect(
+      'SELECT client_uuid, employee_id, agent_name, type, punched_at, status, '
+      'reason FROM kiosk_punch_queue WHERE tenant_slug = ? AND punched_at >= ? '
+      'ORDER BY punched_at DESC LIMIT 200',
+      variables: [Variable.withString(tenantSlug), Variable.withInt(sinceMs)],
+    ).get();
+    return [for (final r in rows) Map<String, Object?>.from(r.data)];
+  }
+
+  /// `sent` et `rejected` libèrent la photo : elle est sur le serveur, ou ne
+  /// servira plus. `pending` compte un essai de plus.
+  Future<void> updateKioskPunch(String clientUuid,
+      {required String status, String? reason, bool dropPhoto = false}) async {
+    await _ensureKioskTables();
+    await customStatement(
+      'UPDATE kiosk_punch_queue SET status = ?, reason = ?, '
+      'attempts = attempts + 1, '
+      'photo = CASE WHEN ? THEN NULL ELSE photo END WHERE client_uuid = ?',
+      [status, reason, dropPhoto || status != 'pending' ? 1 : 0, clientUuid],
+    );
+  }
+
+  Future<void> pruneKioskPunches(int beforeMs) async {
+    await _ensureKioskTables();
+    await customStatement(
+      "DELETE FROM kiosk_punch_queue WHERE status <> 'pending' AND punched_at < ?",
+      [beforeMs],
+    );
+  }
+
+  Future<void> putKioskFace(Map<String, Object?> row) async {
+    await _ensureKioskTables();
+    await _insertRow('kiosk_face_queue', row, mode: 'REPLACE');
+  }
+
+  Future<List<Map<String, Object?>>> kioskFaces(String tenantSlug) async {
+    await _ensureKioskTables();
+    final rows = await customSelect(
+      'SELECT * FROM kiosk_face_queue WHERE tenant_slug = ? ORDER BY created_at',
+      variables: [Variable.withString(tenantSlug)],
+    ).get();
+    return [for (final r in rows) Map<String, Object?>.from(r.data)];
+  }
+
+  Future<void> deleteKioskFace(String employeeId) async {
+    await _ensureKioskTables();
+    await customStatement(
+        'DELETE FROM kiosk_face_queue WHERE employee_id = ?', [employeeId]);
+  }
 }
