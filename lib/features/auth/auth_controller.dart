@@ -15,16 +15,22 @@ class AuthController extends AsyncNotifier<Session?> {
     required String matricule,
     required String pin,
   }) async {
+    await _open(() => ref.read(authRepositoryProvider).login(
+          // Une seule écriture : « Brava » et « brava », c'est la même
+          // entreprise, et le même agent sur ce téléphone.
+          tenantSlug: tenantSlug.trim().toLowerCase(),
+          matricule: matricule.trim().toUpperCase(),
+          pin: pin.trim(),
+        ));
+  }
+
+  /// Connexion avec le QR code affiché par le superviseur.
+  Future<void> loginWithQr(String code) =>
+      _open(() => ref.read(authRepositoryProvider).loginWithQr(code));
+
+  Future<void> _open(Future<Session> Function() login) async {
     state = const AsyncLoading();
-    state = await AsyncValue.guard(() {
-      return ref.read(authRepositoryProvider).login(
-            // Une seule écriture : « Brava » et « brava », c'est la même
-            // entreprise, et le même agent sur ce téléphone.
-            tenantSlug: tenantSlug.trim().toLowerCase(),
-            matricule: matricule.trim().toUpperCase(),
-            pin: pin.trim(),
-          );
-    });
+    state = await AsyncValue.guard(login);
     if (state.hasValue && state.value != null) {
       // Nouveau token : les pointages en attente de cet agent partent tout
       // de suite, et son planning/ses sites sont téléchargés.

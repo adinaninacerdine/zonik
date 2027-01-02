@@ -75,6 +75,7 @@ class SupEmployee {
     this.siteId,
     this.active = true,
     this.category = 'terrain',
+    this.phone,
   });
 
   final String id;
@@ -89,6 +90,8 @@ class SupEmployee {
   /// le planning des postes.
   final String category;
 
+  final String? phone;
+
   /// Peut être affecté à une vacation.
   bool get isField => category != 'administratif';
 
@@ -102,6 +105,7 @@ class SupEmployee {
       siteId: _toStr(json['site_id']),
       active: json['active'] != false,
       category: _toStr(json['category']) ?? 'terrain',
+      phone: _toStr(json['phone']),
     );
   }
 }

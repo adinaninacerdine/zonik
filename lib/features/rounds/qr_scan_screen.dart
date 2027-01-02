@@ -9,15 +9,31 @@ import 'package:google_mlkit_barcode_scanning/google_mlkit_barcode_scanning.dart
 import '../../core/brand.dart';
 import 'round_models.dart';
 
-/// Lecteur de QR code d'un point de contrôle. Rend le texte du QR dès qu'un
+/// Lecteur de QR code (point de contrôle, connexion). Rend le texte du QR dès qu'un
 /// code Zonik est lu (Navigator.pop), ou null si l'utilisateur revient.
 ///
 /// Même chaîne caméra → ML Kit que l'écran de vérification du visage
 /// (conversion NV21 éprouvée sur les capteurs MediaTek), caméra arrière.
 class QrScanScreen extends StatefulWidget {
-  const QrScanScreen({super.key, this.title = 'Scanner un point'});
+  const QrScanScreen({
+    super.key,
+    this.title = 'Scanner un point',
+    this.accepts = _isCheckpoint,
+    this.help = 'Placez le QR code du point de contrôle dans le cadre.',
+    this.wrong = 'Ce QR code n\'est pas un point de contrôle Zonik.',
+  });
 
   final String title;
+
+  /// Le texte lu est-il celui qu'on attend ? (point de contrôle par défaut,
+  /// connexion de l'agent sur l'écran d'accueil)
+  final bool Function(String text) accepts;
+
+  /// Consigne sous le cadre, et message quand on scanne autre chose.
+  final String help;
+  final String wrong;
+
+  static bool _isCheckpoint(String text) => parseCheckpointQr(text) != null;
 
   @override
   State<QrScanScreen> createState() => _QrScanScreenState();
@@ -93,7 +109,7 @@ class _QrScanScreenState extends State<QrScanScreen> {
       for (final barcode in barcodes) {
         final raw = barcode.rawValue;
         if (raw == null || raw.isEmpty) continue;
-        if (parseCheckpointQr(raw) != null) {
+        if (widget.accepts(raw)) {
           _done = true;
           await _stopStream();
           if (mounted) Navigator.of(context).pop(raw);
@@ -101,7 +117,7 @@ class _QrScanScreenState extends State<QrScanScreen> {
         }
         // Un QR, mais pas un des nôtres (menu, affiche, lien…).
         if (mounted && _hint == null) {
-          setState(() => _hint = 'Ce QR code n\'est pas un point de contrôle Zonik.');
+          setState(() => _hint = widget.wrong);
         }
       }
     } catch (e) {
@@ -300,8 +316,7 @@ class _QrScanScreenState extends State<QrScanScreen> {
                           borderRadius: BorderRadius.circular(16),
                         ),
                         child: Text(
-                          _hint ??
-                              'Placez le QR code du point de contrôle dans le cadre.',
+                          _hint ?? widget.help,
                           textAlign: TextAlign.center,
                           style: const TextStyle(color: Colors.white, fontSize: 15),
                         ),

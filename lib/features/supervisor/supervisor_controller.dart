@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api_client.dart';
 import '../../providers.dart';
+import '../incidents/incident_models.dart';
 import 'live_status.dart';
 import 'supervisor_models.dart';
 import 'supervisor_repository.dart';
@@ -126,6 +127,14 @@ final liveControllerProvider =
 final supervisorAlertsProvider =
     FutureProvider.autoDispose<List<SupAlert>>((ref) {
   return ref.watch(supervisorRepositoryProvider).fetchAlerts();
+});
+
+/// Signalements des agents à traiter. Repris à chaque actualisation de la carte
+/// (toutes les 30 s), pour qu'une intrusion n'attende pas un geste.
+final supervisorIncidentsProvider =
+    FutureProvider.autoDispose<List<Incident>>((ref) {
+  ref.watch(liveControllerProvider.select((s) => s.lastUpdated));
+  return ref.watch(supervisorRepositoryProvider).fetchIncidents();
 });
 
 /// Agents et sites du compte, rechargés après chaque modification.

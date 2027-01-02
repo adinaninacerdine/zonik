@@ -10,6 +10,7 @@ import '../../core/config.dart';
 import '../../core/device_clock.dart';
 import '../../data/database.dart';
 import '../attendance/punch_repository.dart';
+import '../incidents/incident_repository.dart';
 import '../rounds/round_repository.dart';
 import 'kiosk_models.dart';
 
@@ -30,6 +31,7 @@ class KioskRepository {
     required this.api,
     required this.storage,
     required this.rounds,
+    required this.incidents,
   });
 
   static const _kConfig = 'kioskConfig';
@@ -42,6 +44,7 @@ class KioskRepository {
   final ApiClient api;
   final FlutterSecureStorage storage;
   final RoundRepository rounds;
+  final IncidentRepository incidents;
   final _uuid = const Uuid();
 
   /// Des visages viennent d'arriver au bureau : la liste des agents est à
@@ -295,17 +298,34 @@ class KioskRepository {
   String roundActor(KioskConfig config, KioskAgent agent) =>
       '$_actorPrefix${config.tenantSlug}/${agent.id}';
 
-  Future<int> pendingCount(KioskConfig config) =>
-      db.pendingKioskCount(config.tenantSlug);
+  Future<int> pendingCount(KioskConfig config) async =>
+      await db.pendingKioskCount(config.tenantSlug) +
+      await incidents
+          .pendingCount(IncidentRepository.siteScope(config.tenantSlug));
+
+  /// Envoie les signalements, et eux seuls : ils n'attendent pas les pointages.
+  Future<String?> sendIncidents(KioskConfig config) async {
+    try {
+      return await incidents.sync(
+        scope: IncidentRepository.siteScope(config.tenantSlug),
+        token: config.token,
+        path: '/api/device/incidents/sync',
+      );
+    } on ApiException catch (e) {
+      if (e.isUnauthorized) throw const KioskRevoked();
+      return e.message;
+    }
+  }
 
   /// Envoie tout ce qui attend : visages, pointages, passages de ronde. Rend
   /// null si tout est parti, sinon la raison (réseau, serveur). Rien n'est
   /// perdu : ce qui reste repartira.
   Future<String?> sync(KioskConfig config) async {
     try {
+      final problem = await sendIncidents(config);
       await _sendFaces(config);
       await _sendPunches(config);
-      return await _sendRounds(config);
+      return await _sendRounds(config) ?? problem;
     } on ApiException catch (e) {
       if (e.isUnauthorized) throw const KioskRevoked();
       return e.message;

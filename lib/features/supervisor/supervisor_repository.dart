@@ -1,7 +1,10 @@
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../../core/api_client.dart';
+import '../../core/config.dart';
+import '../incidents/incident_models.dart';
 import 'live_status.dart';
+import 'login_qr_models.dart';
 import 'supervisor_models.dart';
 
 class SupervisorSession {
@@ -504,20 +507,64 @@ class SupervisorRepository {
         body: {'siteId': siteId});
   }
 
-  /// Crée un agent avec son PIN provisoire (administrateur ou superviseur).
-  Future<void> createAgent({
+  /// Crée un agent (administrateur ou superviseur). Le PIN est facultatif :
+  /// l'agent se connecte en scannant un QR code, ou pointe sur le téléphone du
+  /// site. Rend l'agent créé.
+  Future<SupEmployee> createAgent({
     required String matricule,
     required String fullName,
-    required String pin,
+    String? pin,
     String? siteId,
   }) async {
-    await _send('POST', '/api/employees', body: {
+    final res = await _send('POST', '/api/employees', body: {
       'matricule': matricule,
       'fullName': fullName,
-      'pin': pin,
+      if (pin != null && pin.isNotEmpty) 'pin': pin,
       if (siteId != null) 'siteId': siteId,
     });
+    final agent = SupEmployee.fromJson(res.json);
+    if (agent == null) {
+      throw ApiException(null, 'Réponse du serveur invalide (agent absent).');
+    }
+    return agent;
   }
+
+  /// QR code de connexion de l'agent. Un nouveau annule le précédent.
+  Future<LoginQr> createLoginQr(String employeeId) async {
+    final res = await _send('POST', '/api/auth/employee/$employeeId/login-code',
+        body: const {});
+    final qr = LoginQr.fromJson(res.json);
+    if (qr == null) {
+      throw ApiException(null, 'Réponse du serveur invalide (QR code absent).');
+    }
+    return qr;
+  }
+
+  /// Le QR code affiché a-t-il servi ?
+  Future<bool> loginQrUsed(String employeeId) async =>
+      (await _getMap('/api/employees/$employeeId/login-code'))['used'] == true;
+
+  /// Signalements des agents pas encore réglés, les nouveaux d'abord.
+  Future<List<Incident>> fetchIncidents() async => parseList(
+      await _optional(_getList('/api/incidents?pending=true')) ?? const [],
+      Incident.fromJson);
+
+  /// [status] : seen | closed. La note est facultative.
+  Future<void> handleIncident(String id,
+      {required String status, String? note}) async {
+    await _send('PATCH', '/api/incidents/$id', body: {
+      'status': status,
+      if (note != null && note.isNotEmpty) 'note': note,
+    });
+  }
+
+  /// Photo d'un signalement (image JPEG, accès réservé au superviseur).
+  Future<({String url, Map<String, String> headers})> incidentPhoto(
+          String id) =>
+      withToken((token) async => (
+            url: '${AppConfig.apiBaseUrl}/api/incidents/$id/photo',
+            headers: {'Authorization': 'Bearer $token'},
+          ));
 
   /// État des postes à l'instant.
   Future<LiveData> fetchLive() async {

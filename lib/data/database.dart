@@ -685,4 +685,79 @@ class AppDatabase extends _$AppDatabase {
     await customStatement(
         'DELETE FROM kiosk_face_queue WHERE employee_id = ?', [employeeId]);
   }
+
+  // ---------------------------------------------------------------------------
+  // Signalements (table en SQL direct, comme les scans de ronde)
+  // ---------------------------------------------------------------------------
+  bool _incidentTableReady = false;
+
+  Future<void> _ensureIncidentTable() async {
+    if (_incidentTableReady) return;
+    await customStatement('''
+      CREATE TABLE IF NOT EXISTS incident_queue (
+        client_uuid TEXT PRIMARY KEY,
+        scope TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        employee_id TEXT,
+        reported_at INTEGER NOT NULL,
+        lat REAL,
+        lng REAL,
+        accuracy REAL,
+        fix_at INTEGER,
+        is_mocked INTEGER,
+        elapsed_ms INTEGER,
+        boot_count INTEGER,
+        clock_offset_ms INTEGER,
+        photo BLOB,
+        status TEXT NOT NULL DEFAULT 'pending',
+        reason TEXT,
+        attempts INTEGER NOT NULL DEFAULT 0
+      )''');
+    _incidentTableReady = true;
+  }
+
+  Future<void> insertIncident(Map<String, Object?> row) async {
+    await _ensureIncidentTable();
+    await _insertRow('incident_queue', row);
+  }
+
+  /// Signalements à envoyer, du plus ancien au plus récent.
+  Future<List<Map<String, Object?>>> pendingIncidents(String scope) async {
+    await _ensureIncidentTable();
+    final rows = await customSelect(
+      "SELECT * FROM incident_queue WHERE status = 'pending' AND scope = ? "
+      'ORDER BY reported_at LIMIT 20',
+      variables: [Variable.withString(scope)],
+    ).get();
+    return [for (final r in rows) Map<String, Object?>.from(r.data)];
+  }
+
+  Future<int> pendingIncidentCount(String scope) async {
+    await _ensureIncidentTable();
+    final row = await customSelect(
+      "SELECT count(*) AS n FROM incident_queue WHERE status = 'pending' "
+      'AND scope = ?',
+      variables: [Variable.withString(scope)],
+    ).getSingle();
+    return (row.data['n'] as num?)?.toInt() ?? 0;
+  }
+
+  Future<void> updateIncident(String clientUuid,
+      {required String status, String? reason, bool dropPhoto = false}) async {
+    await _ensureIncidentTable();
+    await customStatement(
+      'UPDATE incident_queue SET status = ?, reason = ?, '
+      'attempts = attempts + 1, '
+      'photo = CASE WHEN ? THEN NULL ELSE photo END WHERE client_uuid = ?',
+      [status, reason, dropPhoto || status != 'pending' ? 1 : 0, clientUuid],
+    );
+  }
+
+  Future<void> pruneIncidents(int beforeMs) async {
+    await _ensureIncidentTable();
+    await customStatement(
+      "DELETE FROM incident_queue WHERE status <> 'pending' AND reported_at < ?",
+      [beforeMs],
+    );
+  }
 }

@@ -425,7 +425,11 @@ class SyncEngine {
 /// plan (appelé par l'écran), et ménage au démarrage. Le pointage lui-même
 /// n'attend jamais ce service.
 class SyncService {
-  SyncService({required this.engine, required this.planning}) {
+  SyncService({
+    required this.engine,
+    required this.planning,
+    required this.sendIncidents,
+  }) {
     _connectivitySub = Connectivity().onConnectivityChanged.listen((results) {
       final online = results.any((r) => r != ConnectivityResult.none);
       if (online) kick();
@@ -435,6 +439,9 @@ class SyncService {
 
   final SyncEngine engine;
   final PlanningRepository planning;
+
+  /// Envoi des signalements en attente (ne lève jamais d'exception).
+  final Future<String?> Function() sendIncidents;
   late final StreamSubscription<List<ConnectivityResult>> _connectivitySub;
   late final Timer _timer;
 
@@ -453,6 +460,8 @@ class SyncService {
   /// Envoi des pointages + rafraîchissement du cache si nécessaire.
   /// Ne lève jamais d'exception.
   void kick({bool force = false}) {
+    // Un signalement est peut-être urgent : il part en premier.
+    unawaited(sendIncidents());
     unawaited(engine.sync(force: force));
     unawaited(planning.refresh(force: force).then((_) {}, onError: (_) {}));
   }

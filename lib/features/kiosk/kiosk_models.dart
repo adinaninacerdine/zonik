@@ -149,6 +149,7 @@ class KioskRoster {
     required this.last,
     this.version = '',
     this.hasRounds = false,
+    this.alertPhone,
   });
 
   static const empty =
@@ -166,6 +167,9 @@ class KioskRoster {
 
   /// Le site a des points de contrôle : on propose la ronde.
   final bool hasRounds;
+
+  /// Numéro à appeler depuis l'écran « Signaler », réglé par le bureau.
+  final String? alertPhone;
 
   /// Agents à montrer d'office (les autres se trouvent par leur nom).
   List<KioskAgent> get here => [
@@ -197,6 +201,7 @@ class KioskRoster {
         last: last ?? this.last,
         version: version,
         hasRounds: hasRounds,
+        alertPhone: alertPhone,
       );
 
   /// Lit la réponse de GET /api/device/context (gardée telle quelle sur le
@@ -217,6 +222,7 @@ class KioskRoster {
       hasRounds: rounds is Map &&
           rounds['sites'] is List &&
           (rounds['sites'] as List).isNotEmpty,
+      alertPhone: json['alertPhone']?.toString(),
     );
   }
 }

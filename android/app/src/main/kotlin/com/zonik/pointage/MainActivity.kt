@@ -1,5 +1,7 @@
 package com.zonik.pointage
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
@@ -31,6 +33,27 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        // Écran « Signaler » : ouvre le clavier d'appel, numéro déjà composé.
+        // ACTION_DIAL n'appelle pas tout seul, donc aucune autorisation.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, PHONE_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "dial" -> result.success(dial(call.argument<String>("number")))
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    /** Faux si l'appareil n'a pas d'application d'appel (tablette sans SIM). */
+    private fun dial(number: String?): Boolean {
+        if (number.isNullOrBlank()) return false
+        return try {
+            startActivity(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number, null)))
+            true
+        } catch (e: Exception) {
+            false
+        }
     }
 
     /** Nombre de démarrages du téléphone (API 24+), -1 si indisponible. */
@@ -54,5 +77,6 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private const val CLOCK_CHANNEL = "com.zonik.pointage/clock"
+        private const val PHONE_CHANNEL = "com.zonik.pointage/phone"
     }
 }

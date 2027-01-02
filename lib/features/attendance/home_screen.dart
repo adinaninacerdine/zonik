@@ -13,6 +13,8 @@ import '../../providers.dart';
 import '../auth/auth_controller.dart';
 import '../face/enroll_screen.dart';
 import '../face/face_repository.dart';
+import '../incidents/incident_repository.dart';
+import '../incidents/report_screen.dart';
 import '../liveness/liveness_screen.dart';
 import '../planning/planning_repository.dart';
 import '../rounds/round_providers.dart';
@@ -39,6 +41,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   FaceState _face = FaceState.unknown;
   bool _enrolling = false;
 
+  /// Signalements pas encore partis (hors ligne).
+  int _incidentsPending = 0;
+
   /// Rafraîchit la durée « En poste depuis… » sans action de l'agent.
   Timer? _clock;
 
@@ -48,6 +53,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     WidgetsBinding.instance.addObserver(this);
     _clock = Timer.periodic(const Duration(seconds: 30), (_) {
       if (mounted) setState(() {});
+      if (_incidentsPending > 0) _countIncidents();
     });
     // Démarre l'écoute réseau + la minuterie, fait le ménage et lance une
     // première sync (pointages + planning/sites).
@@ -55,6 +61,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       ref.read(syncServiceProvider).start();
       _checkFace();
       _refreshRounds();
+      _countIncidents();
     });
   }
 
@@ -74,6 +81,44 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       // Le bureau a peut-être validé ou refusé le visage entre-temps.
       _checkFace();
     }
+  }
+
+  Future<void> _countIncidents() async {
+    final owner = ref.read(ownerProvider);
+    if (owner == null) return;
+    final n = await ref
+        .read(incidentRepositoryProvider)
+        .pendingCount(IncidentRepository.agentScope(owner));
+    if (mounted && n != _incidentsPending) {
+      setState(() => _incidentsPending = n);
+    }
+  }
+
+  /// « Signaler » : deux touches, rien à écrire, marche sans réseau.
+  Future<void> _report() async {
+    final owner = ref.read(ownerProvider);
+    if (owner == null) return;
+    final incidents = ref.read(incidentRepositoryProvider);
+    final rounds = ref.read(roundRepositoryProvider);
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => ReportScreen(
+          report: ReportContext(
+            position: rounds.bestEffortPosition,
+            alertPhone: () => incidents.alertPhone(owner.tenantSlug),
+            save: ({required kind, employeeId, photo, position}) =>
+                incidents.record(
+              scope: IncidentRepository.agentScope(owner),
+              kind: kind,
+              photo: photo,
+              position: position,
+            ),
+            send: ref.read(sendAgentIncidentsProvider),
+          ),
+        ),
+      ),
+    );
+    await _countIncidents();
   }
 
   /// Rondes : télécharge les points de contrôle de l'entreprise et envoie
@@ -359,6 +404,30 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         ),
       );
       if (ok != true) return;
+    } else {
+      // Un agent connecté par QR code n'a pas de PIN : un doigt qui glisse ne
+      // doit pas le mettre dehors.
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Se déconnecter ?'),
+          content: const Text(
+            'Pour revenir, il vous faudra votre PIN, ou le QR code de votre '
+            'superviseur.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Rester connecté'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Se déconnecter'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true) return;
     }
     await ref.read(authControllerProvider.notifier).logout();
   }
@@ -530,19 +599,45 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   connection == ConnectionLevel.sending,
               onRefresh: _refreshPlanning,
             ),
-          // Rondes : visible dès que l'entreprise a des points de contrôle.
-          if (hasRounds)
+          if (_incidentsPending > 0)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-              child: SizedBox(
-                width: double.infinity,
-                child: OutlinedButton.icon(
-                  onPressed: _openRounds,
-                  icon: const Icon(Icons.qr_code_scanner),
-                  label: const Text('Ronde : scanner un point de contrôle'),
-                ),
+              child: _Banner(
+                color: Colors.orange,
+                icon: Icons.campaign,
+                text: '$_incidentsPending signalement'
+                    '${_incidentsPending > 1 ? 's' : ''} pas encore '
+                    '${_incidentsPending > 1 ? 'envoyés' : 'envoyé'} : envoi '
+                    'automatique dès le retour du réseau.',
               ),
             ),
+          // Quatre boutons au plus sur cet écran : ronde, signaler, arrivée,
+          // départ. La ronde n'apparaît que si l'entreprise a des points de
+          // contrôle.
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: Row(
+              children: [
+                if (hasRounds) ...[
+                  Expanded(
+                    child: _ToolButton(
+                      icon: Icons.qr_code_scanner,
+                      label: 'Ronde',
+                      onPressed: _openRounds,
+                    ),
+                  ),
+                  const SizedBox(width: 16),
+                ],
+                Expanded(
+                  child: _ToolButton(
+                    icon: Icons.campaign,
+                    label: hasRounds ? 'Signaler' : 'Signaler un problème',
+                    onPressed: _report,
+                  ),
+                ),
+              ],
+            ),
+          ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Row(
@@ -874,6 +969,33 @@ class _TodayCard extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Ronde, Signaler : à côté du pointage, sans lui prendre la vedette.
+class _ToolButton extends StatelessWidget {
+  const _ToolButton({
+    required this.icon,
+    required this.label,
+    required this.onPressed,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return OutlinedButton.icon(
+      onPressed: onPressed,
+      icon: Icon(icon),
+      label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+      style: OutlinedButton.styleFrom(
+        backgroundColor: Colors.white,
+        minimumSize: const Size.fromHeight(50),
+        textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
       ),
     );
   }

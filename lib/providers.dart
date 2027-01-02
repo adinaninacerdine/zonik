@@ -11,6 +11,7 @@ import 'features/auth/auth_controller.dart';
 import 'features/auth/auth_repository.dart';
 import 'features/face/face_repository.dart';
 import 'features/face/face_service.dart';
+import 'features/incidents/incident_repository.dart';
 import 'features/planning/planning_repository.dart';
 
 final databaseProvider = Provider<AppDatabase>((ref) {
@@ -39,12 +40,45 @@ final punchRepositoryProvider = Provider<PunchRepository>((ref) {
   return PunchRepository(db: ref.watch(databaseProvider));
 });
 
+/// Signalements : file d'attente sur le téléphone, envoi dès que possible.
+final incidentRepositoryProvider = Provider<IncidentRepository>((ref) {
+  return IncidentRepository(
+    db: ref.watch(databaseProvider),
+    api: ref.watch(apiClientProvider),
+  );
+});
+
+/// Envoie les signalements en attente de l'agent connecté. Null si tout est
+/// parti, sinon la raison. Ne lève jamais d'exception.
+final sendAgentIncidentsProvider = Provider<Future<String?> Function()>((ref) {
+  final auth = ref.watch(authRepositoryProvider);
+  final incidents = ref.watch(incidentRepositoryProvider);
+  return () async {
+    try {
+      final session = await auth.currentSyncSession();
+      if (session == null) return 'Session expirée, reconnectez-vous.';
+      return await incidents.sync(
+        scope: IncidentRepository.agentScope(session.owner),
+        token: session.token,
+      );
+    } catch (e) {
+      return '$e';
+    }
+  };
+});
+
 final planningRepositoryProvider = Provider<PlanningRepository>((ref) {
   final auth = ref.watch(authRepositoryProvider);
+  final incidents = ref.watch(incidentRepositoryProvider);
   return PlanningRepository(
     db: ref.watch(databaseProvider),
     api: ref.watch(apiClientProvider),
     ownerReader: auth.currentOwner,
+    onContext: (owner, json) async {
+      await incidents.storeAlertPhone(owner.tenantSlug, json['alertPhone']);
+      final token = json['token'];
+      if (token is String) await auth.renewToken(owner, token);
+    },
   );
 });
 
@@ -65,6 +99,7 @@ final syncServiceProvider = Provider<SyncService>((ref) {
   final service = SyncService(
     engine: ref.watch(syncEngineProvider),
     planning: ref.watch(planningRepositoryProvider),
+    sendIncidents: ref.watch(sendAgentIncidentsProvider),
   );
   ref.onDispose(service.dispose);
   return service;

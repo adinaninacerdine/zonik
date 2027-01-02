@@ -8,6 +8,7 @@ import 'package:intl/intl.dart';
 import '../../core/brand.dart';
 import '../attendance/connection_status.dart';
 import '../attendance/duty_status.dart' show formatDuty;
+import '../incidents/report_screen.dart';
 import '../liveness/liveness_screen.dart';
 import '../rounds/round_screen.dart';
 import 'kiosk_agent_picker.dart';
@@ -171,6 +172,29 @@ class _KioskHomeScreenState extends ConsumerState<KioskHomeScreen>
         );
       });
 
+  /// « Signaler » : pas de visage à montrer, une alerte ne doit pas attendre.
+  /// Les agents en poste sont proposés, et l'on peut ne rien choisir.
+  Future<void> _report() => _guard(() async {
+        final controller = ref.read(kioskControllerProvider.notifier);
+        final phone = _roster.alertPhone;
+        await Navigator.of(context).push<void>(
+          MaterialPageRoute(
+            builder: (_) => ReportScreen(
+              report: ReportContext(
+                position: controller.position,
+                alertPhone: () async => phone,
+                save: controller.report,
+                send: controller.sendReports,
+                people: [
+                  for (final p in _roster.onDuty(DateTime.now()))
+                    (id: p.agent.id, name: p.agent.name),
+                ],
+              ),
+            ),
+          ),
+        );
+      });
+
   void _openSettings() {
     Navigator.of(context).push<void>(
       MaterialPageRoute(builder: (_) => const KioskSettingsScreen()),
@@ -256,25 +280,21 @@ class _KioskHomeScreenState extends ConsumerState<KioskHomeScreen>
                                   color: Color(0xFFB0BBD4), fontSize: 16),
                             ),
                             const SizedBox(height: 24),
-                            if (state.roster.hasRounds)
-                              SizedBox(
-                                width: double.infinity,
-                                height: 58,
-                                child: OutlinedButton.icon(
-                                  onPressed:
-                                      state.revoked || _busy ? null : _round,
-                                  style: OutlinedButton.styleFrom(
-                                    foregroundColor: Brand.lime,
-                                    side: const BorderSide(
-                                        color: Color(0xFF34405F)),
-                                    textStyle: const TextStyle(
-                                        fontSize: 17,
-                                        fontWeight: FontWeight.w600),
-                                  ),
-                                  icon: const Icon(Icons.directions_walk),
-                                  label: const Text('Faire une ronde'),
-                                ),
+                            if (state.roster.hasRounds) ...[
+                              _WideButton(
+                                icon: Icons.directions_walk,
+                                label: 'Faire une ronde',
+                                onPressed:
+                                    state.revoked || _busy ? null : _round,
                               ),
+                              const SizedBox(height: 12),
+                            ],
+                            _WideButton(
+                              icon: Icons.campaign,
+                              label: 'Signaler un problème',
+                              onPressed:
+                                  state.revoked || _busy ? null : _report,
+                            ),
                             const SizedBox(height: 20),
                             _OnDuty(people: onDuty, now: now),
                             const SizedBox(height: 16),
@@ -334,6 +354,37 @@ class _PunchCircle extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Ronde, Signaler : sous le grand bouton de pointage.
+class _WideButton extends StatelessWidget {
+  const _WideButton({
+    required this.icon,
+    required this.label,
+    required this.onPressed,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: double.infinity,
+      height: 58,
+      child: OutlinedButton.icon(
+        onPressed: onPressed,
+        style: OutlinedButton.styleFrom(
+          foregroundColor: Brand.lime,
+          side: const BorderSide(color: Color(0xFF34405F)),
+          textStyle: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+        ),
+        icon: Icon(icon),
+        label: Text(label),
       ),
     );
   }

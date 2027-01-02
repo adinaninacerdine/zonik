@@ -9,6 +9,8 @@ import '../../core/api_client.dart';
 import '../../core/config.dart';
 import '../../providers.dart';
 import '../attendance/connection_status.dart';
+import '../incidents/incident_models.dart';
+import '../incidents/incident_repository.dart';
 import '../rounds/round_providers.dart';
 import '../supervisor/supervisor_controller.dart';
 import 'kiosk_models.dart';
@@ -20,6 +22,7 @@ final kioskRepositoryProvider = Provider<KioskRepository>((ref) {
     api: ref.watch(apiClientProvider),
     storage: ref.watch(secureStorageProvider),
     rounds: ref.watch(roundRepositoryProvider),
+    incidents: ref.watch(incidentRepositoryProvider),
   );
 });
 
@@ -37,7 +40,7 @@ class KioskState {
   final KioskConfig config;
   final KioskRoster roster;
 
-  /// Pointages et visages pas encore envoyés.
+  /// Pointages, visages et signalements pas encore envoyés.
   final int pending;
   final bool sending;
 
@@ -236,6 +239,41 @@ class KioskController extends AsyncNotifier<KioskState?> {
           ]),
         ));
     unawaited(kick());
+  }
+
+  /// Garde un signalement sur le téléphone.
+  Future<void> report({
+    required IncidentKind kind,
+    String? employeeId,
+    Uint8List? photo,
+    Position? position,
+  }) async {
+    final current = state.value;
+    if (current == null) throw StateError('Téléphone de site inactif');
+    await _repo.incidents.record(
+      scope: IncidentRepository.siteScope(current.config.tenantSlug),
+      kind: kind,
+      employeeId: employeeId,
+      photo: photo,
+      position: position,
+    );
+    _set((s) => s.copyWith(pending: s.pending + 1));
+  }
+
+  /// L'envoie tout de suite, sans attendre les pointages. Null si c'est parti.
+  Future<String?> sendReports() async {
+    final current = state.value;
+    if (current == null) return 'Téléphone de site inactif';
+    String? problem;
+    try {
+      problem = await _repo.sendIncidents(current.config);
+    } on KioskRevoked {
+      _set((s) => s.copyWith(revoked: true));
+      problem = 'Ce téléphone a été désactivé par le bureau.';
+    }
+    final pending = await _repo.pendingCount(current.config);
+    _set((s) => s.copyWith(pending: pending));
+    return problem;
   }
 
   // -------------------------------------------------------------------------

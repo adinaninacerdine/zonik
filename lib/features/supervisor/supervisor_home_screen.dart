@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
@@ -9,6 +10,9 @@ import 'package:latlong2/latlong.dart';
 import '../../core/api_client.dart';
 import '../../core/app_version.dart';
 import '../../core/brand.dart';
+import '../incidents/incident_card.dart';
+import '../incidents/incident_models.dart';
+import '../incidents/incident_style.dart';
 import '../kiosk/kiosk_controller.dart';
 import '../rounds/qr_scan_screen.dart';
 import '../rounds/round_models.dart';
@@ -111,6 +115,7 @@ class _SupervisorHomeScreenState extends ConsumerState<SupervisorHomeScreen> {
   void _refresh() {
     ref.read(liveControllerProvider.notifier).refresh();
     ref.invalidate(supervisorAlertsProvider);
+    ref.invalidate(supervisorIncidentsProvider);
     ref.invalidate(agentDirectoryProvider);
     ref.invalidate(siteRoundsProvider);
     unawaited(_sendVisits());
@@ -300,6 +305,21 @@ class _SupervisorHomeScreenState extends ConsumerState<SupervisorHomeScreen> {
     final live = ref.watch(liveControllerProvider);
     final session = ref.watch(supervisorAuthProvider).value;
     final data = live.data;
+    final incidents =
+        ref.watch(supervisorIncidentsProvider).value ?? const <Incident>[];
+    final fresh = [
+      for (final i in incidents)
+        if (i.isNew) i,
+    ];
+    // Un nouveau signalement fait vibrer le téléphone, quel que soit l'onglet.
+    ref.listen(supervisorIncidentsProvider, (before, after) {
+      final known = {
+        for (final i in before?.value ?? const <Incident>[]) i.id,
+      };
+      final added = (after.value ?? const <Incident>[])
+          .any((i) => i.isNew && !known.contains(i.id));
+      if (added) HapticFeedback.vibrate();
+    });
 
     Widget body;
     if (data == null) {
@@ -383,6 +403,11 @@ class _SupervisorHomeScreenState extends ConsumerState<SupervisorHomeScreen> {
       ),
       body: Column(
         children: [
+          if (fresh.isNotEmpty)
+            _IncidentBanner(
+              incidents: fresh,
+              onTap: () => setState(() => _tab = 3),
+            ),
           if (data != null) _KpiStrip(data: data),
           if (data != null && live.error != null)
             MaterialBanner(
@@ -447,8 +472,9 @@ class _SupervisorHomeScreenState extends ConsumerState<SupervisorHomeScreen> {
           ),
           NavigationDestination(
             icon: Badge(
-              isLabelVisible: (data?.kpis.flagged24h ?? 0) > 0,
-              label: Text('${data?.kpis.flagged24h ?? 0}'),
+              isLabelVisible:
+                  (data?.kpis.flagged24h ?? 0) + incidents.length > 0,
+              label: Text('${(data?.kpis.flagged24h ?? 0) + incidents.length}'),
               child: const Icon(Icons.shield_outlined),
             ),
             selectedIcon: const Icon(Icons.shield),
@@ -1116,22 +1142,55 @@ class _AlertsTab extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final alerts = ref.watch(supervisorAlertsProvider);
+    final incidents =
+        ref.watch(supervisorIncidentsProvider).value ?? const <Incident>[];
 
-    Future<void> reload() => ref.refresh(supervisorAlertsProvider.future);
+    Future<void> reload() {
+      ref.invalidate(supervisorIncidentsProvider);
+      return ref.refresh(supervisorAlertsProvider.future);
+    }
 
-    return alerts.when(
-      loading: () => const Center(child: CircularProgressIndicator()),
-      error: (e, _) => _ErrorView(
-        message: e.toString(),
-        onRetry: () => ref.invalidate(supervisorAlertsProvider),
-      ),
-      data: (list) => RefreshIndicator(
-        onRefresh: reload,
-        child: list.isEmpty
-            ? ListView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                children: [
-                  Padding(
+    Widget title(String text) => Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+          child: Text(text, style: Theme.of(context).textTheme.titleMedium),
+        );
+
+    // Les signalements des agents d'abord, puis les pointages à vérifier.
+    return RefreshIndicator(
+      onRefresh: reload,
+      child: CustomScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          if (incidents.isNotEmpty)
+            SliverList.list(
+              children: [
+                title('Signalements des agents'),
+                for (final i in incidents)
+                  IncidentCard(key: ValueKey(i.id), incident: i),
+                title('Pointages à vérifier'),
+              ],
+            ),
+          ...alerts.when(
+            loading: () => const [
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.all(48),
+                  child: Center(child: CircularProgressIndicator()),
+                ),
+              ),
+            ],
+            error: (e, _) => [
+              SliverToBoxAdapter(
+                child: _ErrorView(
+                  message: e.toString(),
+                  onRetry: () => ref.invalidate(supervisorAlertsProvider),
+                ),
+              ),
+            ],
+            data: (list) => [
+              if (list.isEmpty)
+                SliverToBoxAdapter(
+                  child: Padding(
                     padding: const EdgeInsets.all(32),
                     child: Text(
                       'Aucun pointage suspect sur les 7 derniers jours.',
@@ -1139,14 +1198,58 @@ class _AlertsTab extends ConsumerWidget {
                       style: TextStyle(color: Colors.grey.shade600),
                     ),
                   ),
-                ],
-              )
-            : ListView.separated(
-                physics: const AlwaysScrollableScrollPhysics(),
-                itemCount: list.length,
-                separatorBuilder: (_, _) => const Divider(height: 1),
-                itemBuilder: (context, i) => _AlertTile(alert: list[i]),
+                )
+              else
+                SliverList.separated(
+                  itemCount: list.length,
+                  separatorBuilder: (_, _) => const Divider(height: 1),
+                  itemBuilder: (context, i) => _AlertTile(alert: list[i]),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Signalement pas encore vu : en haut de tous les onglets, jusqu'à ce que le
+/// superviseur l'ouvre.
+class _IncidentBanner extends StatelessWidget {
+  const _IncidentBanner({required this.incidents, required this.onTap});
+
+  final List<Incident> incidents;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final first = incidents.first;
+    final more = incidents.length - 1;
+    return Material(
+      color: first.kind.color,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+          child: Row(
+            children: [
+              Icon(first.kind.icon, color: Colors.white),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  '${first.kind.label}, ${first.siteName ?? first.who}, '
+                  '${_time(first.reportedAt)}'
+                  '${more > 0 ? ' et $more autre${more > 1 ? 's' : ''}' : ''}',
+                  style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700),
+                ),
               ),
+              const Icon(Icons.chevron_right, color: Colors.white),
+            ],
+          ),
+        ),
       ),
     );
   }

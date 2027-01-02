@@ -232,3 +232,24 @@ DÉFINITIFS et non versionnés : sauvegarde externe obligatoire.
   agent sur le téléphone partagé, refermée après 20 min d'inactivité).
   RÈGLE : rien pour l'agent ne dépend d'une connexion permanente. Pas de suivi en
   continu, pas de détection d'immobilité. Quatre gestes au plus sur son écran.
+- 1.10.0 : « Signaler » et connexion par QR code.
+  Signaler (features/incidents/) : 4 images (intrusion, panne, malade, autre),
+  photo facultative réduite à 800 points, rien à écrire. Table incident_queue en
+  SQL direct, rangée par auteur (`agent:<entreprise>/<matricule>` ou
+  `site:<entreprise>`), un envoi à la fois par auteur, signalement par signalement.
+  Part AVANT les pointages (SyncService.kick, KioskRepository.sync). L'écran de fin
+  dit la vérité : envoyé, ou gardé faute de réseau avec le bouton d'appel. Numéro
+  d'urgence réglé au tableau de bord, reçu dans /api/mobile/context et
+  /api/device/context ; PhoneDialer ouvre le clavier d'appel (canal
+  com.zonik.pointage/phone, ACTION_DIAL, aucune autorisation). Sur le téléphone de
+  site, pas de visage à montrer : les agents en poste sont proposés, sans obligation.
+  Chez le superviseur : bandeau sur tous les onglets, vibration, cartes dans
+  « Alertes » (photo, appeler, vu, réglé). Pas de notification quand l'app est
+  fermée : pour une urgence, c'est l'appel qui compte.
+  Connexion par QR : le superviseur ouvre la fiche de l'agent (onglet Agents) →
+  « Connecter son téléphone » (login_qr_screen.dart, dessiné depuis `matrix`, sans
+  bibliothèque) ; l'agent touche « Scanner mon QR code ». Code à usage unique,
+  15 min (POST /api/auth/employee/:id/login-code, puis /api/auth/employee/qr). Le
+  PIN devient facultatif. La session d'un agent est prolongée par
+  /api/mobile/context (champ `token`) tant que l'app sert.
+  QrScanScreen prend `accepts`, `help` et `wrong` (points de contrôle par défaut).

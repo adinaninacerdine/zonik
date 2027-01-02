@@ -101,8 +101,33 @@ class AuthRepository {
       {'tenantSlug': tenantSlug, 'matricule': matricule, 'pin': pin},
       authenticated: false,
     );
+    return _open(json, tenantSlug: tenantSlug, matricule: matricule);
+  }
+
+  /// Connexion par QR code : le superviseur l'affiche, l'agent le scanne. Ni
+  /// code d'entreprise, ni matricule, ni PIN : le serveur dit qui c'est.
+  Future<Session> loginWithQr(String code) async {
+    final json = await api.post(
+      '/api/auth/employee/qr',
+      {'code': code},
+      authenticated: false,
+    );
+    return _open(
+      json,
+      // Même écriture qu'à la saisie (voir AuthController.login) : les
+      // pointages gardés sur le téléphone sont rangés sous ces deux valeurs.
+      tenantSlug: (json['tenantSlug'] ?? '').toString().trim().toLowerCase(),
+      matricule: (json['matricule'] ?? '').toString().trim().toUpperCase(),
+    );
+  }
+
+  Future<Session> _open(
+    Map<String, dynamic> json, {
+    required String tenantSlug,
+    required String matricule,
+  }) async {
     final token = json['token'] as String?;
-    if (token == null) {
+    if (token == null || tenantSlug.isEmpty || matricule.isEmpty) {
       throw ApiException(null, 'Réponse du serveur invalide (token absent).');
     }
     final fullName = (json['fullName'] as String?) ?? '';
@@ -122,6 +147,18 @@ class AuthRepository {
       fullName: fullName,
       mustChangePin: mustChangePin,
     );
+  }
+
+  /// Session prolongée par le serveur, tant que l'application sert. Sans effet
+  /// si un autre agent s'est connecté entre-temps.
+  Future<void> renewToken(Owner owner, String token) async {
+    final current = await currentSyncSession();
+    if (current == null ||
+        current.owner.tenantSlug != owner.tenantSlug ||
+        current.owner.matricule != owner.matricule) {
+      return;
+    }
+    await storage.write(key: _kToken, value: token);
   }
 
   /// L'agent choisit son PIN. Le serveur vérifie l'actuel et refuse les PIN triviaux.

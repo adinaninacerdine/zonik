@@ -64,6 +64,7 @@ class PlanningRepository {
     required this.db,
     required this.api,
     required this.ownerReader,
+    this.onContext,
   });
 
   static const kContextFetchedAt = 'contextFetchedAt';
@@ -71,6 +72,10 @@ class PlanningRepository {
   final AppDatabase db;
   final ApiClient api;
   final Future<Owner?> Function() ownerReader;
+
+  /// Le reste de la réponse du serveur : numéro à appeler, session prolongée.
+  final Future<void> Function(Owner owner, Map<String, dynamic> json)?
+      onContext;
 
   bool _refreshing = false;
 
@@ -128,6 +133,7 @@ class PlanningRepository {
         final ctx = await api.get('/api/mobile/context?$range');
         shiftsJson = (ctx['shifts'] as List?) ?? const [];
         sitesJson = ctx['sites'] as List?;
+        await onContext?.call(owner, ctx);
       } on ApiException catch (e) {
         if (e.statusCode != 404) rethrow;
         // Backend sans /api/mobile/context : ancien endpoint.

@@ -6,6 +6,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api_client.dart';
 import '../../core/brand.dart';
+import '../../core/phone_dialer.dart';
+import 'login_qr_screen.dart';
 import 'supervisor_controller.dart';
 import 'supervisor_models.dart';
 
@@ -224,6 +226,66 @@ class _AgentsTabState extends ConsumerState<AgentsTab> {
     super.dispose();
   }
 
+  /// Ce qu'on peut faire pour un agent : connecter son téléphone, changer son
+  /// site, l'appeler.
+  Future<void> _openAgent(SupEmployee agent, AgentDirectory dir) async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (sheetContext) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                child: Text(agent.fullName,
+                    style: Theme.of(sheetContext).textTheme.titleLarge),
+              ),
+              if (agent.active)
+                ListTile(
+                  leading: const Icon(Icons.qr_code_2, size: 32),
+                  title: const Text('Connecter son téléphone'),
+                  subtitle: const Text('Il scanne un QR code, sans PIN'),
+                  onTap: () => Navigator.of(sheetContext).pop('qr'),
+                ),
+              ListTile(
+                leading: const Icon(Icons.edit_location_alt_outlined),
+                title: const Text('Changer de site'),
+                subtitle: Text(dir.siteName(agent.siteId) ?? 'Aucun site'),
+                onTap: () => Navigator.of(sheetContext).pop('site'),
+              ),
+              if (agent.phone != null)
+                ListTile(
+                  leading: const Icon(Icons.call),
+                  title: const Text('Appeler'),
+                  subtitle: Text(agent.phone!),
+                  onTap: () => Navigator.of(sheetContext).pop('call'),
+                ),
+              const SizedBox(height: 12),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted) return;
+    switch (action) {
+      case 'qr':
+        await Navigator.of(context).push<void>(
+          MaterialPageRoute(
+            builder: (_) =>
+                LoginQrScreen(employeeId: agent.id, name: agent.fullName),
+          ),
+        );
+      case 'site':
+        await _changeSite(agent, dir);
+      case 'call':
+        await PhoneDialer.dial(agent.phone!);
+    }
+  }
+
   Future<void> _changeSite(SupEmployee agent, AgentDirectory dir) async {
     final choice = await _pickSite(
       context,
@@ -329,7 +391,7 @@ class _AgentsTabState extends ConsumerState<AgentsTab> {
               for (final agent in agents) ...[
                 ListTile(
                   enabled: _busyId == null,
-                  onTap: canConfigure ? () => _changeSite(agent, dir) : null,
+                  onTap: canConfigure ? () => _openAgent(agent, dir) : null,
                   leading: _AgentAvatar(agent: agent),
                   title: Text(agent.fullName, overflow: TextOverflow.ellipsis),
                   subtitle: Text(
@@ -347,7 +409,7 @@ class _AgentsTabState extends ConsumerState<AgentsTab> {
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : canConfigure
-                          ? const Icon(Icons.edit_location_alt_outlined)
+                          ? const Icon(Icons.chevron_right)
                           : null,
                 ),
                 const Divider(height: 1),
@@ -592,7 +654,7 @@ class _NewAgentScreenState extends ConsumerState<NewAgentScreen> {
       _error = null;
     });
     try {
-      await ref.read(supervisorRepositoryProvider).createAgent(
+      final agent = await ref.read(supervisorRepositoryProvider).createAgent(
             matricule: matricule,
             fullName: name,
             pin: _pinController.text,
@@ -602,9 +664,19 @@ class _NewAgentScreenState extends ConsumerState<NewAgentScreen> {
       ref.invalidate(agentDirectoryProvider);
       unawaited(ref.read(liveControllerProvider.notifier).refresh());
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text('Agent $matricule créé ✓ — remettez-lui son PIN.'),
+        content: Text('Agent $matricule créé ✓'),
       ));
-      Navigator.of(context).pop(true);
+      // Dans la foulée, pendant que l'agent est là : connecter son téléphone.
+      unawaited(Navigator.of(context).pushReplacement<void, bool>(
+        MaterialPageRoute(
+          builder: (_) => LoginQrScreen(
+            employeeId: agent.id,
+            name: agent.fullName,
+            justCreated: true,
+          ),
+        ),
+        result: true,
+      ));
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -654,7 +726,7 @@ class _NewAgentScreenState extends ConsumerState<NewAgentScreen> {
               autocorrect: false,
               decoration: const InputDecoration(
                 labelText: 'Matricule',
-                helperText: 'Identifiant de connexion de l\'agent.',
+                helperText: 'Son numéro dans l\'entreprise, unique.',
                 prefixIcon: Icon(Icons.badge),
                 border: OutlineInputBorder(),
               ),
@@ -671,15 +743,15 @@ class _NewAgentScreenState extends ConsumerState<NewAgentScreen> {
                 LengthLimitingTextInputFormatter(6),
               ],
               decoration: const InputDecoration(
-                labelText: 'PIN provisoire (4 à 6 chiffres)',
-                helperText:
-                    'À remettre à l\'agent : il le changera à sa première connexion.',
-                helperMaxLines: 2,
+                labelText: 'PIN provisoire (facultatif)',
+                helperText: 'Inutile s\'il scanne un QR code ou pointe sur le '
+                    'téléphone du site. Sinon 4 à 6 chiffres, à lui remettre.',
+                helperMaxLines: 3,
                 prefixIcon: Icon(Icons.pin),
                 border: OutlineInputBorder(),
               ),
-              validator: (v) => (v == null || v.length < 4)
-                  ? 'Le PIN compte 4 à 6 chiffres.'
+              validator: (v) => (v != null && v.isNotEmpty && v.length < 4)
+                  ? 'Le PIN compte 4 à 6 chiffres, ou rien.'
                   : null,
             ),
             const SizedBox(height: 16),

@@ -3,10 +3,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/api_client.dart';
 import '../../core/app_version.dart';
+import '../../core/brand.dart';
 import '../../core/zonik_logo.dart';
 import '../../providers.dart';
+import '../rounds/qr_scan_screen.dart';
 import '../supervisor/supervisor_login_screen.dart';
 import 'auth_controller.dart';
+import 'login_qr.dart';
 
 class LoginScreen extends ConsumerStatefulWidget {
   const LoginScreen({super.key});
@@ -66,6 +69,26 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         );
   }
 
+  /// Le superviseur affiche un QR code, l'agent le scanne : rien à taper.
+  Future<void> _scan() async {
+    FocusScope.of(context).unfocus();
+    final raw = await Navigator.of(context).push<String>(
+      MaterialPageRoute(
+        builder: (_) => QrScanScreen(
+          title: 'Connexion',
+          accepts: (text) => parseLoginQr(text) != null,
+          help: 'Votre superviseur affiche un QR code sur son téléphone. '
+              'Placez-le dans le cadre.',
+          wrong: 'Ce n\'est pas un QR code de connexion. Demandez-le à votre '
+              'superviseur.',
+        ),
+      ),
+    );
+    final code = parseLoginQr(raw);
+    if (code == null || !mounted) return;
+    await ref.read(authControllerProvider.notifier).loginWithQr(code);
+  }
+
   @override
   Widget build(BuildContext context) {
     final auth = ref.watch(authControllerProvider);
@@ -85,6 +108,35 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 children: [
                   const ZonikLogo(),
                   const SizedBox(height: 32),
+                  FilledButton.icon(
+                    onPressed: isLoading ? null : _scan,
+                    icon: const Icon(Icons.qr_code_scanner, size: 28),
+                    label: const Text('Scanner mon QR code'),
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 20),
+                      textStyle: const TextStyle(
+                          fontSize: 18, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'Votre superviseur l\'affiche sur son téléphone.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Brand.slate),
+                  ),
+                  const SizedBox(height: 20),
+                  const Row(
+                    children: [
+                      Expanded(child: Divider()),
+                      Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 12),
+                        child: Text('ou avec votre PIN',
+                            style: TextStyle(color: Brand.slate)),
+                      ),
+                      Expanded(child: Divider()),
+                    ],
+                  ),
+                  const SizedBox(height: 20),
                   TextFormField(
                     controller: _tenantController,
                     decoration: const InputDecoration(
